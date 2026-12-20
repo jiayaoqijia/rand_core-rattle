@@ -1,0 +1,80 @@
+-- Copyright 2026 The rand_core-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The seed that `seed_from_u64` fills, four bytes at a time.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.rand_core.crate.proofs.Lists use put-all, take-put
+from Rattle.rand_core.specs use le, pcg_bytes, pcg_next, pcg_output, seed, words_for
+from Rattle.rand_core.specs.Lemmas use
+    length-pcg_bytes, pcg_after, pcg_after-next, pcg_bytes-next, words_for-exact, words_for-more
+from native.List use drop, length, length-take_of_le, take, take-append, take_of_length-le
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- Four more bytes: the next output of the generator.
+pub seed-step : (n at next_at k state next_state start : ℕ) (seed word next_seed : List ℕ)
+    → at ≡ 4 * k
+    → 4 ≤ n - at
+    → length seed ≡ n
+    → state ≡ pcg_after k start
+    → take at seed ≡ pcg_bytes k start
+    → next_state ≡ pcg_next state
+    → word ≡ le 4 (pcg_output next_state)
+    → length word ≡ 4
+    → next_seed ≡ take at seed ++ (word ++ drop (at + length word) seed)
+    → next_at ≡ at + 4
+    → (next_at ≡ 4 * suc k) × (next_at ≤ n) × (next_state ≡ pcg_after (suc k) start)
+      × (take next_at next_seed ≡ pcg_bytes (suc k) start)
+seed-step n at next_at k state next_state start seed word next_seed place room full is done moved made four shape
+      further =
+    let after : next_state ≡ pcg_after (suc k) start = moved ∙ ap pcg_next is ∙ sym (pcg_after-next k start) in
+    let reach : next_at ≡ at + length word = omega (further, four) in
+    (omega (place, further), omega (room, further), after,
+      ap (λ j. take j next_seed) reach
+      ∙ take-put seed word next_seed at shape (omega (room, full))
+      ∙ ap₂ (λ front back. front ++ back) done (made ∙ ap (λ it. le 4 (pcg_output it)) after)
+      ∙ sym (pcg_bytes-next k start))
+
+-- A seed of whole outputs.
+pub seed-whole : (n k start : ℕ) (all : List ℕ)
+    → n ≡ 4 * k
+    → length all ≡ n
+    → take n all ≡ pcg_bytes k start
+    → all ≡ seed n start
+seed-whole n k start all place full done =
+    let count : words_for 4 n ≡ k = ap (words_for 4) place ∙ words_for-exact 4 k omega in
+    sym (take_of_length-le all {i = n} (omega full))
+    ∙ done
+    ∙ sym (take_of_length-le (pcg_bytes k start) {i = n} (omega (place, length-pcg_bytes k start)))
+    ∙ ap (λ j. take n (pcg_bytes j start)) (sym count)
+
+-- A seed that ends with the first bytes of one more output.
+pub seed-tail : (n at k state next_state start : ℕ) (old word part all : List ℕ)
+    → at ≡ 4 * k
+    → at < n
+    → n - at < 4
+    → length old ≡ n
+    → state ≡ pcg_after k start
+    → take at old ≡ pcg_bytes k start
+    → next_state ≡ pcg_next state
+    → word ≡ le 4 (pcg_output next_state)
+    → length word ≡ 4
+    → part ≡ take (n - at) word
+    → all ≡ take at old ++ (part ++ drop (at + length part) old)
+    → all ≡ seed n start
+seed-tail n at k state next_state start old word part all place more short full is done moved made four cut shape =
+    let after : next_state ≡ pcg_after (suc k) start = moved ∙ ap pcg_next is ∙ sym (pcg_after-next k start) in
+    let size : length part ≡ n - at = ap length cut ∙ length-take_of_le (n - at) word (omega (short, four)) in
+    let front = pcg_bytes k start in
+    let long : length front ≡ at = length-pcg_bytes k start ∙ sym place in
+    let split : n ≡ 4 * k + (n - at) = omega (place, more) in
+    let count : words_for 4 n ≡ suc k = ap (words_for 4) split ∙ words_for-more 4 k (n - at) (omega more) short in
+    put-all old part all at shape (omega (size, full, more))
+    ∙ ap₂ (λ a b. a ++ b) done cut
+    ∙ ap (λ a. a ++ take (n - at) word) (sym (take_of_length-le front {i = n} (omega (long, more))))
+    ∙ ap (λ j. take n front ++ take j word) {y = n - length front} (omega long)
+    ∙ sym (take-append n front word)
+    ∙ ap (λ it. take n (front ++ it)) (made ∙ ap (λ it. le 4 (pcg_output it)) after)
+    ∙ ap (take n) (sym (pcg_bytes-next k start))
+    ∙ ap (λ j. take n (pcg_bytes j start)) (sym count)

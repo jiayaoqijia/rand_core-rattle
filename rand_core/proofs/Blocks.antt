@@ -1,0 +1,193 @@
+-- Copyright 2026 The rand_core-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The block buffer: what taking one word does, in the terms of `draw`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, written_next
+from Rattle.rand_core.crate.proofs.Lists use put-all, take-put
+from Rattle.rand_core.specs use bytes, draw, words, words_for
+from Rattle.rand_core.specs.Lemmas use
+    bytes-append, bytes-one, draw-fresh, draw-one, draw-split, words-next, words_for-exact, words_for-more
+from RattleGenerated.Prelude use Some, bit_or
+from native.Bits use mul-two-pow-bit_or
+from native.List use
+    drop, drop-take, drop_of_length-le, get_elem?, length, length-take_of_le, set, take, take-append,
+    take-append_of_le, take_of_length-le
+from native.Nat use mod-eq_of_lt, mul-suc
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- A word that is left in the buffer.
+pub word-left : {W C : Type 0} (gen : C → List W × C) (results results' : List W) (index index' : ℕ)
+      (core core' : C) (word : W)
+    → get_elem? results index ≡ Some word
+    → results' ≡ results
+    → index' ≡ index + 1
+    → core' ≡ core
+    → draw gen 1 (drop index results) core ≡ ([ word ], drop index' results', core')
+word-left gen results results' index index' core core' word has same_results next same_core =
+    draw-one gen (drop index results) (drop (index + 1) results) word core (drop_next results index has)
+    ∙ ap (λ it. ([ word ], drop (index + 1) results, it)) (sym same_core)
+    ∙ ap₂ (λ k all. ([ word ], drop k all, core')) (sym next) (sym same_results)
+
+-- The first word of a new block, when none was left.
+pub word-fresh : {W C : Type 0} (gen : C → List W × C) (results out results' : List W) (index index' : ℕ)
+      (core core' : C) (word : W)
+    → length results ≤ index
+    → out ≡ (gen core).0
+    → get_elem? out 0 ≡ Some word
+    → results' ≡ out
+    → index' ≡ 1
+    → core' ≡ (gen core).1
+    → draw gen 1 (drop index results) core ≡ ([ word ], drop index' results', core')
+word-fresh gen results out results' index index' core core' word empty made has same_results next same_core =
+    ap (λ it. draw gen 1 it core) (drop_of_length-le results empty)
+    ∙ draw-fresh gen (drop 1 out) word core (sym made ∙ drop_next out 0 has)
+    ∙ ap (λ it. ([ word ], drop 1 out, it)) (sym same_core)
+    ∙ ap₂ (λ k all. ([ word ], drop k all, core')) (sym next) (sym same_results)
+
+-- Two words make a `u64`, the first one low.
+pub joined : (low high : ℕ) → low < 2 ^ 32 → high < 2 ^ 32 → bit_or (high * 2 ^ 32 % 2 ^ 64) low ≡ low + 2 ^ 32 * high
+joined low high small_low small_high =
+    let fits : high * 2 ^ 32 < 2 ^ 64 = omega small_high in
+    ap (λ it. bit_or it low) (mod-eq_of_lt fits) ∙ mul-two-pow-bit_or 32 high low small_low ∙ omega
+
+pub halves : (low high value : ℕ) → low < 2 ^ 32 → value ≡ low + 2 ^ 32 * high
+    → (value % 2 ^ 32 ≡ low) × (value / 2 ^ 32 ≡ high)
+halves low high value small is = (omega (small, is), omega (small, is))
+
+-- Two words in a row.
+pub two-words : {W C : Type 0} (gen : C → List W × C) (left between after : List W) (core mid last : C)
+      (first second : W)
+    → draw gen 1 left core ≡ ([ first ], between, mid)
+    → draw gen 1 between mid ≡ ([ second ], after, last)
+    → draw gen 2 left core ≡ ([ first, second ], after, last)
+two-words {W} {C} gen left between after core mid last first second one two =
+    draw-split gen 1 1 left core
+    ∙ ap (λ (it : List W × List W × C). let next = draw gen 1 it.1 it.2 in (it.0 ++ next.0, next.1, next.2)) one
+    ∙ ap (λ (it : List W × List W × C). (first ∷ it.0, it.1, it.2)) two
+
+-- The same, as the halves of the `u64` that they make.
+pub u64-drawn : {C : Type 0} (gen : C → List ℕ × C) (left after : List ℕ) (core last : C) (lo hi : ℕ)
+    → draw gen 2 left core ≡ ([ lo, hi ], after, last)
+    → lo < 2 ^ 32
+    → hi < 2 ^ 32
+    → (let value = bit_or (hi * 2 ^ 32 % 2 ^ 64) lo in
+       draw gen 2 left core ≡ ([ value % 2 ^ 32, value / 2 ^ 32 ], after, last))
+u64-drawn gen left after core last lo hi two small_lo small_hi =
+    let parts = halves lo hi (bit_or (hi * 2 ^ 32 % 2 ^ 64) lo) small_lo (joined lo hi small_lo small_hi) in
+    two ∙ ap₂ (λ a b. ([ a, b ], after, last)) (sym parts.0) (sym parts.1)
+
+-- One more word that `read_words` reads.
+pub read-step : {W : Type 0} (of : List ℕ → W) (size n i next at next_at : ℕ) (src : List ℕ) (dst : List W) (x : W)
+    → i < n
+    → length dst ≡ n
+    → at ≡ size * i
+    → take i dst ≡ words of size i src
+    → x ≡ of (drop at (take (at + size) src))
+    → next ≡ i + 1
+    → next_at ≡ at + size
+    → (next ≤ n) × (next_at ≡ size * next) × (take next (set dst i x) ≡ words of size next src)
+read-step of size n i next at next_at src dst x fits full place done read one further =
+    let part : drop at (take (at + size) src) ≡ take size (drop (size * i) src) =
+      drop-take at (at + size) src ∙ ap₂ (λ k from. take k (drop from src)) {y = size} omega place in
+    let step : suc i ≡ next = omega one in
+    (omega (fits, one),
+      further ∙ ap (λ k. k + size) place ∙ sym (mul-suc size i) ∙ ap (λ k. size * k) step,
+      ap (λ k. take k (set dst i x)) one
+      ∙ written_next dst i x (omega (fits, full))
+      ∙ ap₂ (λ front last. front ++ [ last ]) done (read ∙ ap of part)
+      ∙ sym (words-next of size i src)
+      ∙ ap (λ k. words of size k src) step)
+
+-- One more word after `count` words.
+pub draw-more : {W C : Type 0} (gen : C → List W × C) (count : ℕ) (left between after : List W) (core mid last : C)
+      (word : W)
+    → between ≡ (draw gen count left core).1
+    → mid ≡ (draw gen count left core).2
+    → draw gen 1 between mid ≡ ([ word ], after, last)
+    → draw gen (suc count) left core ≡ ((draw gen count left core).0 ++ [ word ], after, last)
+draw-more {W} {C} gen count left between after core mid last word is_left is_core one =
+    let step : suc count ≡ count + 1 = omega in
+    let so_far = draw gen count left core in
+    ap (λ n. draw gen n left core) step
+    ∙ draw-split gen count 1 left core
+    ∙ ap (λ (it : List W × List W × C). (so_far.0 ++ it.0, it.1, it.2))
+        (ap₂ (λ l c. draw gen 1 l c) (sym is_left) (sym is_core) ∙ one)
+
+-- ---- Bytes that are written word by word
+
+-- One whole word more.
+pub bytes-step : {W : Type 0} (of : W → List ℕ) (size count at next_at : ℕ) (done : List W) (word : W)
+      (dest next_dest : List ℕ)
+    → at ≡ size * count
+    → take at dest ≡ bytes of done
+    → length (of word) ≡ size
+    → at + size ≤ length dest
+    → next_dest ≡ take at dest ++ (of word ++ drop (at + length (of word)) dest)
+    → next_at ≡ at + size
+    → (next_at ≡ size * suc count) × (take next_at next_dest ≡ bytes of (done ++ [ word ]))
+bytes-step of size count at next_at done word dest next_dest place front sized room shape further =
+    let reach : next_at ≡ at + length (of word) = omega (further, sized) in
+    (further ∙ ap (λ k. k + size) place ∙ sym (mul-suc size count),
+      ap (λ j. take j next_dest) reach
+      ∙ take-put dest (of word) next_dest at shape (omega room)
+      ∙ ap₂ (λ a b. a ++ b) front (sym (bytes-one of word))
+      ∙ sym (bytes-append of done [ word ]))
+
+-- All of `dest` is whole words.
+pub bytes-whole : {W : Type 0} (of : W → List ℕ) (size count len at : ℕ) (done : List W) (dest : List ℕ)
+    → at ≡ size * count
+    → 0 < size
+    → length dest ≡ len
+    → len ≤ at
+    → at ≤ len
+    → take at dest ≡ bytes of done
+    → (words_for size len ≡ count) × (dest ≡ take len (bytes of done))
+bytes-whole of size count len at done dest place some full all fits front =
+    let same : len ≡ at = omega (all, fits) in
+    let whole : dest ≡ bytes of done = sym (take_of_length-le dest {i = at} (omega (full, all))) ∙ front in
+    (ap (words_for size) (same ∙ place) ∙ words_for-exact size count some,
+      whole ∙ sym (take_of_length-le (bytes of done) {i = len} (omega (ap length (sym whole), full))))
+
+-- `dest` ends with the first bytes of one more word.
+pub bytes-tail : {W : Type 0} (of : W → List ℕ) (size count len at : ℕ) (done : List W) (word : W)
+      (dest part next_dest : List ℕ)
+    → at ≡ size * count
+    → at < len
+    → len - at < size
+    → length dest ≡ len
+    → take at dest ≡ bytes of done
+    → length (of word) ≡ size
+    → part ≡ take (len - at) (of word)
+    → next_dest ≡ take at dest ++ (part ++ drop (at + length part) dest)
+    → (words_for size len ≡ suc count) × (next_dest ≡ take len (bytes of (done ++ [ word ])))
+bytes-tail of size count len at done word dest part next_dest place more short full front sized cut shape =
+    let split : len ≡ size * count + (len - at) = omega (place, more) in
+    let size_part : length part ≡ len - at =
+      ap length cut ∙ length-take_of_le (len - at) (of word) (omega (short, sized)) in
+    let long : length (bytes of done) ≡ at =
+      ap length (sym front) ∙ length-take_of_le at dest (omega (more, full)) in
+    (ap (words_for size) split ∙ words_for-more size count (len - at) (omega more) short,
+      put-all dest part next_dest at shape (omega (size_part, full, more))
+      ∙ ap₂ (λ a b. a ++ b) front cut
+      ∙ ap (λ a. a ++ take (len - at) (of word))
+          (sym (take_of_length-le (bytes of done) {i = len} (omega (long, more))))
+      ∙ ap (λ j. take len (bytes of done) ++ take j (of word)) {y = len - length (bytes of done)} (omega long)
+      ∙ sym (take-append len (bytes of done) (of word))
+      ∙ ap (λ it. take len (bytes of done ++ it)) (sym (bytes-one of word))
+      ∙ ap (take len) (sym (bytes-append of done [ word ])))
+
+-- The first bytes of a word that was written to a buffer of its own.
+pub tail-part : (size cut : ℕ) (blank written buffer picked word_bytes : List ℕ)
+    → buffer ≡ written ++ drop size blank
+    → written ≡ word_bytes
+    → length word_bytes ≡ size
+    → cut ≤ size
+    → picked ≡ take cut buffer
+    → picked ≡ take cut word_bytes
+tail-part size cut blank written buffer picked word_bytes shape same sized short is =
+    is
+    ∙ ap (take cut) (shape ∙ ap (λ it. it ++ drop size blank) same)
+    ∙ take-append_of_le cut word_bytes (drop size blank) (omega (short, sized))

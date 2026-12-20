@@ -1,0 +1,56 @@
+-- Copyright 2026 The rand_core-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌-◌, ◌≤◌
+from Rattle.rand_core.crate.given use
+    block-impl-BlockRng-G-fill_bytes-given, seedable_rng-SeedableRng-seed_from_u64-given,
+    utils-fill_bytes_via_next_word-given, utils-read_words-given
+from Rattle.rand_core.specs use Drawn, bytes, draw, left, pcg_bytes, words
+from Rattle.rand_core.specs.Lemmas use pcg_after
+from native.List use length, take
+from std.List use List
+from std.Path use ◌≡◌
+
+-- After `k` outputs, their bytes are the front of the seed.
+abbrev pub seedable_rng-SeedableRng-seed_from_u64 {𝓁} : (g : _) → seedable_rng-SeedableRng-seed_from_u64-given {𝓁, _} g
+seedable_rng-SeedableRng-seed_from_u64 g = record {
+  fill = λ now.
+    (k : ℕ) × (now.at ≡ 4 * k) × (now.at ≤ g.N) × (now.state ≡ pcg_after k now.args.state)
+    × (take now.at now.seed ≡ pcg_bytes k now.args.state);
+  fill-measure = λ now. g.N - now.at;
+}
+
+-- After `k` words, their bytes are the front of `dest`, and the buffer is what drawing `k` words leaves.
+abbrev pub block-impl-BlockRng-G-fill_bytes {𝓁} : (g : _) → block-impl-BlockRng-G-fill_bytes-given {𝓁, _} g
+block-impl-BlockRng-G-fill_bytes g = record {
+  words = λ now.
+    let start = now.args.self.old in
+    (k : ℕ) × (now.at ≡ g.W-Word.BYTES * k) × (now.at ≤ length now.args.dest.old)
+    × (take now.at now.dest.old
+       ≡ bytes g.W-Word.le (draw g.G-Generator.block k (left start.index start.results) start.core).0)
+    × (left now.index now.self.old.results
+       ≡ (draw g.G-Generator.block k (left start.index start.results) start.core).1)
+    × (now.self.old.core ≡ (draw g.G-Generator.block k (left start.index start.results) start.core).2);
+  words-measure = λ now. length now.dest - now.at;
+}
+
+-- The closure has returned `drawn`, and their bytes are the front of `dst`.
+abbrev pub utils-fill_bytes_via_next_word {𝓁} : (g : _) → utils-fill_bytes_via_next_word-given {𝓁, _} g
+utils-fill_bytes_via_next_word g = record {
+  words = λ now.
+    (drawn : List g.W.Value) × (now.at ≡ g.W-Word.BYTES * length drawn) × (now.at ≤ length now.args.dst.old)
+    × Drawn g.F-FnMut.post now.args.next_word drawn now.next_word
+    × (take now.at now.dst.old ≡ bytes g.W-Word.le drawn);
+  words-measure = λ now. length now.dst - now.at;
+}
+
+abbrev pub utils-read_words {𝓁} : (g : _) → utils-read_words-given {𝓁, _} g
+utils-read_words g = record {
+  read = λ now.
+    (now.i ≤ g.N) × (now.at ≡ g.W-Word.BYTES * now.i)
+    × (take now.i now.dst ≡ words g.W-Word.of_le g.W-Word.BYTES now.i now.src.now);
+  read-measure = λ now. g.N - now.i;
+}

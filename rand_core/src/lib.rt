@@ -1,0 +1,185 @@
+// Copyright 2026 The rand_core-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The traits of random number generators, with the interface of the Rust crate `rand_core` 0.10.
+//!
+//! A contract here never says how good a generator is. It says which words and bytes come out: each generator
+//! names, in ghost members, what its three methods may give from a state, and the helpers and the block buffer
+//! are proved to give exactly what follows from that.
+
+#![targets("x86_64-linux")]
+#![total]
+
+pub mod block;
+mod seedable_rng;
+mod unwrap_err;
+pub mod utils;
+mod word;
+
+pub use seedable_rng::SeedableRng;
+pub use std::convert::Infallible;
+pub use unwrap_err::UnwrapErr;
+
+/// A source of random words and bytes that may fail.
+///
+/// The Rust crate requires nothing of how the three methods relate. So each impl says, for each of them, which
+/// value it may give from a state and which state follows: a relation, since a source such as the operating
+/// system's is no function of what the program holds. A generator that computes its output gives equations.
+pub trait TryRng {
+    /// What a method returns when it fails. `Infallible` for a generator that never does.
+    type Error;
+
+    /// `gives_u32 before value after`: from the state `before`, `try_next_u32` may return `value` and leave `after`.
+    ghost gives_u32: { Self → ℕ → Self → Type 0 };
+
+    /// The same for `try_next_u64`.
+    ghost gives_u64: { Self → ℕ → Self → Type 0 };
+
+    /// The same for `try_fill_bytes`, of the bytes that it leaves in `dst`.
+    ghost gives_bytes: { Self → List ℕ → Self → Type 0 };
+
+    /// The states from which a method may return an error.
+    ghost fails: { Self → Type 0 };
+
+    /// Returns the next random `u32`.
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error>
+        ensures value { (value : ℕ) → result ≡ Ok value → gives_u32 self.old value self.new }
+        ensures error { (error : Self-Error) → result ≡ Err error → fails self.old };
+
+    /// Returns the next random `u64`.
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error>
+        ensures value { (value : ℕ) → result ≡ Ok value → gives_u64 self.old value self.new }
+        ensures error { (error : Self-Error) → result ≡ Err error → fails self.old };
+
+    /// Fills `dst` entirely with random data.
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error>
+        ensures value { result ≡ Ok tt → gives_bytes self.old dst.new self.new }
+        ensures error { (error : Self-Error) → result ≡ Err error → fails self.old };
+}
+
+/// A source of random words and bytes that never fails: every `TryRng` whose error is `Infallible`.
+///
+/// As in the Rust crate, no type implements this trait itself. Its methods can't be overridden.
+pub trait Rng: TryRng<Error = Infallible> {
+    /// Returns the next random `u32`.
+    #[inline]
+    final fn next_u32(&mut self) -> u32
+        ensures { Self-TryRng.gives_u32 self.old result self.new }
+    {
+        match self.try_next_u32() {
+            Ok(x) => x,
+        }
+    }
+
+    /// Returns the next random `u64`.
+    #[inline]
+    final fn next_u64(&mut self) -> u64
+        ensures { Self-TryRng.gives_u64 self.old result self.new }
+    {
+        match self.try_next_u64() {
+            Ok(x) => x,
+        }
+    }
+
+    /// Fills `dst` with random data.
+    #[inline]
+    final fn fill_bytes(&mut self, dst: &mut [u8])
+        ensures { Self-TryRng.gives_bytes self.old dst.new self.new }
+    {
+        match self.try_fill_bytes(dst) {
+            Ok(()) => (),
+        }
+    }
+}
+
+impl<R> Rng for R where R: TryRng<Error = Infallible> {}
+
+/// A mark for a generator that is meant to be unpredictable. Nothing here proves or checks that.
+pub trait TryCryptoRng: TryRng {}
+
+/// The same mark for a generator that never fails.
+pub trait CryptoRng: Rng + TryCryptoRng<Error = Infallible> {}
+
+impl<R> CryptoRng for R where R: TryCryptoRng<Error = Infallible> {}
+
+/// A `&mut` to a generator is a generator: it gives what the generator behind it gives.
+///
+/// The Rust crate has one impl for every `DerefMut` type. Here a `&mut` is no `DerefMut`, and an impl for it may
+/// not stand beside one for all `DerefMut` types, so there is this impl and one for `Box`.
+impl<R: TryRng> TryRng for &mut R {
+    type Error = R::Error;
+
+    ghost gives_u32 = { λ it value after. R-TryRng.gives_u32 it.old value after.old };
+
+    ghost gives_u64 = { λ it value after. R-TryRng.gives_u64 it.old value after.old };
+
+    ghost gives_bytes = { λ it bytes after. R-TryRng.gives_bytes it.old bytes after.old };
+
+    ghost fails = { λ it. R-TryRng.fails it.old };
+
+    #[inline]
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        (**self).try_next_u32()
+    }
+
+    #[inline]
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        (**self).try_next_u64()
+    }
+
+    #[inline]
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        (**self).try_fill_bytes(dst)
+    }
+}
+
+impl<R: TryCryptoRng> TryCryptoRng for &mut R {}
+
+/// A box of a generator is a generator. To a contract a box is its content.
+impl<R: TryRng> TryRng for Box<R> {
+    type Error = R::Error;
+
+    ghost gives_u32 = { R-TryRng.gives_u32 };
+
+    ghost gives_u64 = { R-TryRng.gives_u64 };
+
+    ghost gives_bytes = { R-TryRng.gives_bytes };
+
+    ghost fails = { R-TryRng.fails };
+
+    #[inline]
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        (**self).try_next_u32()
+    }
+
+    #[inline]
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        (**self).try_next_u64()
+    }
+
+    #[inline]
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        (**self).try_fill_bytes(dst)
+    }
+}
+
+impl<R: TryCryptoRng> TryCryptoRng for Box<R> {}
+
+/// The name that `Rng` had before version 0.10 of the Rust crate. It is there only to point to `Rng`.
+#[deprecated(since = "0.10.0", note = "use `Rng` instead")]
+pub trait RngCore: Rng {}
+
+#[allow(deprecated)]
+impl<R: Rng> RngCore for R {}
+
+/// The name that `TryRng` had before version 0.10 of the Rust crate. It is there only to point to `TryRng`.
+#[deprecated(since = "0.10.0", note = "use `TryRng` instead")]
+pub trait TryRngCore: TryRng {
+    /// What a method returns when it fails.
+    type Error;
+}
+
+#[allow(deprecated)]
+impl<R: TryRng> TryRngCore for R {
+    type Error = R::Error;
+}

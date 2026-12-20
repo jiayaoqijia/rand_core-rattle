@@ -1,0 +1,10 @@
+-- Copyright 2026 The rand_core-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use List, [], ℕ, ◌∷◌, ◌%◌, ◌+◌, ◌^◌
+pub from Rattle.core.specs.Numbers.Bits use of_little_endian as number
+pub from Rattle.rand_core.specs use bytes, draw, le, left, words_for
+
+-- The block of a counter at `next`, and the counter after it. The numbers wrap at 2^32.
+abbrev pub count : ℕ → List ℕ × ℕ
+count next = ([ next, (next + 1) % 2 ^ 32, (next + 2) % 2 ^ 32, (next + 3) % 2 ^ 32 ], (next + 4) % 2 ^ 32)

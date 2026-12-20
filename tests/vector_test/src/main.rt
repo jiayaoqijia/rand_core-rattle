@@ -1,0 +1,392 @@
+// Copyright 2026 The rand_core-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Reads the file named on the command line, which tests/oracle wrote, and compares each answer with what this
+// library gives. The first lines of tests/oracle say how to read it.
+//
+// A panic can't be caught here, so no case of the file panics. With the arguments `panics K` this makes the call
+// number K of those that must panic, and returns only if it didn't: tests/panics.sh runs each of them. tests/oracle
+// checks that the Rust crate panics at the same calls.
+
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+mod cores;
+
+use cores::{
+    Fault, Noting, Row, Row32x0, Row32x1, Row32x2, Row32x3, Row32x4, Row32x8, Row64x1, Row64x2, Row64x5, SeedOf, Steps,
+    Sure,
+};
+use rand_core::block::{BlockRng, Generator};
+use rand_core::utils::{self, Word};
+use rand_core::{Rng, SeedableRng, TryRng, UnwrapErr};
+use std::cell::Cell;
+use std::rc::Rc;
+
+// The numbers of each line.
+fn parse(data: &[u8]) -> Vec<Vec<u64>> {
+    let mut lines = Vec::new();
+    let mut line: Vec<u64> = Vec::new();
+    let mut value: u64 = 0;
+    let mut i = 0;
+    while i < data.len() {
+        let c = data[i];
+        if c == b' ' || c == b'\n' {
+            line.push(value);
+            value = 0;
+            if c == b'\n' {
+                lines.push(line);
+                line = Vec::new();
+            }
+        } else {
+            value = value.wrapping_mul(10).wrapping_add((c - b'0') as u64);
+        }
+        i += 1;
+    }
+    lines
+}
+
+fn wide(bytes: &[u8]) -> Vec<u64> {
+    let mut list = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        list.push(bytes[i] as u64);
+        i += 1;
+    }
+    list
+}
+
+// Kinds 1 to 3, for a seed of N bytes.
+fn seed<const N: usize>(line: &[u64]) -> Vec<u64> {
+    let state = line[2];
+    if line[0] == 1 {
+        return wide(&SeedOf::<N>::seed_from_u64(state).0);
+    }
+    if line[0] == 2 {
+        let mut rng = Sure(Steps { state, left: 0 });
+        let made = SeedOf::<N>::from_rng(&mut rng);
+        let mut answer = wide(&made.0);
+        answer.push(rng.next_u32() as u64);
+        return answer;
+    }
+    let mut rng = Steps { state, left: line[3] };
+    match SeedOf::<N>::try_from_rng(&mut rng) {
+        Ok(made) => {
+            let mut answer = vec![1];
+            answer.extend_from_slice(&wide(&made.0));
+            answer
+        }
+        Err(Fault(code)) => vec![0, code],
+    }
+}
+
+fn seeds(line: &[u64]) -> Vec<u64> {
+    match line[1] {
+        0 => seed::<0>(line),
+        1 => seed::<1>(line),
+        2 => seed::<2>(line),
+        3 => seed::<3>(line),
+        4 => seed::<4>(line),
+        5 => seed::<5>(line),
+        7 => seed::<7>(line),
+        8 => seed::<8>(line),
+        12 => seed::<12>(line),
+        16 => seed::<16>(line),
+        31 => seed::<31>(line),
+        32 => seed::<32>(line),
+        _ => seed::<33>(line),
+    }
+}
+
+fn read<const N: usize>(bits: u64, state: u64) -> Vec<u64> {
+    let mut rng = Sure(Steps { state, left: 0 });
+    let mut bytes = vec![0u8; 8 * N];
+    rng.fill_bytes(&mut bytes);
+    let mut answer = Vec::new();
+    if bits == 32 {
+        let words: [u32; N] = utils::read_words(&bytes[..4 * N]);
+        let mut i = 0;
+        while i < N {
+            answer.push(words[i] as u64);
+            i += 1;
+        }
+    } else {
+        let words: [u64; N] = utils::read_words(&bytes);
+        answer.extend_from_slice(&words);
+    }
+    answer
+}
+
+// Three calls on any generator that can't fail.
+fn three<R: Rng>(mut rng: R) -> Vec<u64> {
+    let mut answer = vec![rng.next_u32() as u64, rng.next_u64()];
+    let mut bytes = [0u8; 5];
+    rng.fill_bytes(&mut bytes);
+    answer.extend_from_slice(&wide(&bytes));
+    answer
+}
+
+// What this library gives for a line that stands alone: the numbers after the first `given` ones.
+fn answer(line: &[u64]) -> (usize, Vec<u64>) {
+    let kind = line[0];
+    if kind <= 3 {
+        return (if kind == 3 { 4 } else { 3 }, seeds(line));
+    }
+    if kind == 4 {
+        let mut parent = Sure(Steps { state: line[1], left: 0 });
+        let mut child = parent.fork();
+        return (2, vec![child.next_u64(), parent.next_u64()]);
+    }
+    if kind == 5 {
+        let mut parent = Steps { state: line[1], left: line[2] };
+        return match parent.try_fork() {
+            Ok(child) => {
+                let mut child = UnwrapErr(child);
+                parent.left = 0;
+                (3, vec![1, child.next_u64(), UnwrapErr(parent).next_u64()])
+            }
+            Err(Fault(code)) => (3, vec![0, code]),
+        };
+    }
+    if kind == 6 {
+        let mut rng = Steps { state: line[1], left: line[2] };
+        return match utils::next_u64_via_u32(&mut rng) {
+            Ok(value) => {
+                rng.left = 0;
+                (3, vec![1, value, UnwrapErr(rng).next_u32() as u64])
+            }
+            Err(Fault(code)) => (3, vec![0, code]),
+        };
+    }
+    if kind == 7 {
+        let mut rng = Steps { state: line[3], left: line[4] };
+        let mut dst = vec![170u8; line[2] as usize];
+        let result = if line[1] == 32 {
+            utils::fill_bytes_via_next_word(&mut dst, || rng.try_next_u32())
+        } else {
+            utils::fill_bytes_via_next_word(&mut dst, || rng.try_next_u64())
+        };
+        let mut answer = vec![result.is_ok() as u64];
+        answer.extend_from_slice(&wide(&dst));
+        match result {
+            Ok(()) => {
+                rng.left = 0;
+                answer.push(UnwrapErr(rng).next_u32() as u64);
+            }
+            Err(Fault(code)) => answer.push(code),
+        }
+        return (5, answer);
+    }
+    if kind == 8 {
+        let mut rng = Steps { state: line[2], left: line[3] };
+        let result = if line[1] == 32 {
+            match utils::next_word_via_fill::<u32, Steps>(&mut rng) {
+                Ok(word) => Ok(word as u64),
+                Err(fault) => Err(fault),
+            }
+        } else {
+            utils::next_word_via_fill::<u64, Steps>(&mut rng)
+        };
+        return match result {
+            Ok(word) => (4, vec![1, word]),
+            Err(Fault(code)) => (4, vec![0, code]),
+        };
+    }
+    if kind == 9 {
+        let words = match line[2] {
+            0 => read::<0>(line[1], line[3]),
+            1 => read::<1>(line[1], line[3]),
+            2 => read::<2>(line[1], line[3]),
+            3 => read::<3>(line[1], line[3]),
+            _ => read::<8>(line[1], line[3]),
+        };
+        return (4, words);
+    }
+    if kind == 30 {
+        let seen = Rc::new(Cell::new(0));
+        {
+            let mut rng = BlockRng::new(Noting { seen: seen.clone() });
+            let mut i = 0;
+            while i < line[1] {
+                rng.next_word();
+                i += 1;
+            }
+        }
+        return (2, vec![seen.get()]);
+    }
+    if kind == 10 {
+        return (2, three(UnwrapErr(Steps { state: line[1], left: 0 })));
+    }
+    let mut inner = Sure(Steps { state: line[1], left: 0 });
+    (2, three(&mut inner))
+}
+
+fn same(line: &[u64], given: usize, answer: &[u64]) -> bool {
+    line.len() >= given && &line[given..] == answer
+}
+
+struct Counts {
+    passed: usize,
+    failed: usize,
+}
+
+impl Counts {
+    fn count(&mut self, good: bool, at: usize) {
+        if good {
+            self.passed += 1;
+        } else {
+            self.failed += 1;
+            println!("wrong: line {}", at + 1);
+        }
+    }
+}
+
+fn words_of<W: Word + Into<u64>>(words: &[W]) -> Vec<u64> {
+    let mut list = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        list.push(words[i].into());
+        i += 1;
+    }
+    list
+}
+
+// The calls on one buffer: the lines from `from` up to the next 20. It returns where that is.
+fn calls<W: Word + Into<u64>, const N: usize, G: Row + Generator<Output = [W; N]>>(
+    lines: &[Vec<u64>],
+    from: usize,
+    counts: &mut Counts,
+    wider: fn(&mut BlockRng<G>) -> u64,
+) -> usize {
+    let mut rng = BlockRng::new(G::start(lines[from][3]));
+    let mut at = from + 1;
+    while at < lines.len() && lines[at][0] != 20 {
+        let line = &lines[at];
+        let (given, answer) = match line[0] {
+            21 => (1, vec![rng.next_word().into()]),
+            22 => (1, vec![wider(&mut rng)]),
+            23 => {
+                let mut bytes = vec![0u8; line[1] as usize];
+                rng.fill_bytes(&mut bytes);
+                (2, wide(&bytes))
+            }
+            24 => (1, vec![rng.word_offset() as u64]),
+            25 => {
+                let left = rng.remaining_results();
+                let mut answer = vec![left.len() as u64];
+                answer.extend_from_slice(&words_of(left));
+                (1, answer)
+            }
+            26 => {
+                rng.reset_and_skip(line[1] as usize);
+                (2, Vec::new())
+            }
+            27 => {
+                let mut left = Vec::new();
+                left.extend_from_slice(rng.remaining_results());
+                let core = rng.core;
+                match BlockRng::reconstruct(core, &left) {
+                    Some(made) => {
+                        rng = made;
+                        (1, vec![1])
+                    }
+                    None => (1, vec![0]),
+                }
+            }
+            28 => {
+                let mut long = Vec::new();
+                long.resize(N + line[1] as usize, W::zero());
+                let made: Option<BlockRng<G>> = BlockRng::reconstruct(rng.core, &long);
+                (2, vec![made.is_some() as u64])
+            }
+            _ => (1, vec![rng.core.at()]),
+        };
+        counts.count(same(line, given, &answer), at);
+        at += 1;
+    }
+    at
+}
+
+fn wider<const N: usize, G: Generator<Output = [u32; N]>>(rng: &mut BlockRng<G>) -> u64 {
+    rng.next_u64_from_u32()
+}
+
+// The oracle writes no such call for words of 64 bits.
+fn never<const N: usize, G: Generator<Output = [u64; N]>>(_: &mut BlockRng<G>) -> u64 {
+    0
+}
+
+// A call that must panic.
+fn panics(call: &str) {
+    if call == "1" {
+        let _ = BlockRng::new(Row32x0::start(5));
+    } else if call == "2" {
+        BlockRng::new(Row32x1::start(5)).next_u64_from_u32();
+    } else if call == "3" {
+        let mut rng = BlockRng::new(Row32x1::start(5));
+        rng.next_word();
+        rng.next_u64_from_u32();
+    } else if call == "4" {
+        BlockRng::new(Row32x4::start(5)).reset_and_skip(4);
+    } else if call == "5" {
+        let _: [u32; 2] = utils::read_words(&[0u8; 7]);
+    } else if call == "6" {
+        let _: [u64; 1] = utils::read_words(&[0u8; 9]);
+    } else if call == "7" {
+        UnwrapErr(Steps { state: 1, left: 1 }).next_u32();
+    } else {
+        println!("no such call");
+        std::process::exit(2);
+    }
+    println!("call {} returned", call);
+}
+
+fn main() {
+    if std::env::args().nth(1).as_deref() == Some("panics") {
+        match std::env::args().nth(2) {
+            Some(call) => panics(&call),
+            None => std::process::exit(2),
+        }
+        return;
+    }
+    let path = match std::env::args().nth(1) {
+        Some(path) => path,
+        None => {
+            println!("name the file that tests/oracle wrote");
+            std::process::exit(2);
+        }
+    };
+    let data = match std::fs::read(&path) {
+        Ok(data) => data,
+        Err(_) => {
+            println!("cannot read {}", path);
+            std::process::exit(2);
+        }
+    };
+    let lines = parse(&data);
+    let mut counts = Counts { passed: 0, failed: 0 };
+    let mut at = 0;
+    while at < lines.len() {
+        let line = &lines[at];
+        if line[0] != 20 {
+            let (given, answer) = answer(line);
+            counts.count(same(line, given, &answer), at);
+            at += 1;
+            continue;
+        }
+        at = match (line[1], line[2]) {
+            (32, 1) => calls::<u32, 1, Row32x1>(&lines, at, &mut counts, wider),
+            (32, 2) => calls::<u32, 2, Row32x2>(&lines, at, &mut counts, wider),
+            (32, 3) => calls::<u32, 3, Row32x3>(&lines, at, &mut counts, wider),
+            (32, 4) => calls::<u32, 4, Row32x4>(&lines, at, &mut counts, wider),
+            (32, 8) => calls::<u32, 8, Row32x8>(&lines, at, &mut counts, wider),
+            (64, 1) => calls::<u64, 1, Row64x1>(&lines, at, &mut counts, never),
+            (64, 2) => calls::<u64, 2, Row64x2>(&lines, at, &mut counts, never),
+            _ => calls::<u64, 5, Row64x5>(&lines, at, &mut counts, never),
+        };
+    }
+    println!("vector_test: {} passed, {} failed", counts.passed, counts.failed);
+    if counts.failed != 0 || counts.passed < 1000 {
+        std::process::exit(1);
+    }
+}

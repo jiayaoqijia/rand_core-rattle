@@ -1,0 +1,12 @@
+// Copyright 2026 The rand_core-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+mod gens;
+mod times;
+
+fn main() {
+    times::all();
+}

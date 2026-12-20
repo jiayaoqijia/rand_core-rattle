@@ -1,0 +1,48 @@
+-- Copyright 2026 The rand_core-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Known values, which the proof checker computes from the definitions.
+
+from Rattle.rand_core.specs use draw, le, offset, seed, skip, words, words_for
+from Rattle.core.specs.Numbers.Bits use of_little_endian
+from RattleGenerated.Prelude use List, [], ℕ, ◌+◌, ◌∷◌, ◌≡◌
+from std.Path use refl
+
+-- The Rust crate's own test of `seed_from_u64` expects this number for the state 0, read from a seed of 8 bytes.
+pub seed-of-zero : seed 8 0 ≡ le 8 5029875928683246316
+seed-of-zero = refl
+
+-- The example in the crate's documentation of `block` expects this second word of a seed of 32 bytes.
+pub seed-second_word : words of_little_endian 4 2 (seed 32 0) ≡ [ 4185125612, 1171109249 ]
+seed-second_word = refl
+
+-- A seed that is no multiple of four bytes long ends with the first bytes of one more output.
+pub seed-cut : seed 6 0 ≡ [ 236, 242, 115, 249, 129, 181 ]
+seed-cut = refl
+
+-- Seven bytes take two words of four bytes, and eight bytes take two as well.
+pub words_for-seven : (words_for 4 7 ≡ 2) × (words_for 4 8 ≡ 2) × (words_for 4 9 ≡ 3) × (words_for 4 0 ≡ 0)
+words_for-seven = (refl, refl, refl, refl)
+
+-- Blocks of three numbers that count up.
+abbrev pub count3 : ℕ → List ℕ × ℕ
+count3 at = ([ at, at + 1, at + 2 ], at + 3)
+
+-- Two words are left. Four words are those two and the first two of the next block, whose last word is then left.
+pub draw-across : draw count3 4 [ 8, 9 ] 10 ≡ ([ 8, 9, 10, 11 ], [ 12 ], 13)
+draw-across = refl
+
+-- With all words taken, no block is made ahead.
+pub draw-to_the_end : draw count3 2 [ 8, 9 ] 10 ≡ ([ 8, 9 ], [], 10)
+draw-to_the_end = refl
+
+-- `reset_and_skip`: nothing for 0, and else the rest of a new block.
+pub skip-none : skip count3 0 10 ≡ ([], 10)
+skip-none = refl
+
+pub skip-one : skip count3 1 10 ≡ ([ 11, 12 ], 13)
+skip-one = refl
+
+-- `word_offset` is 0 both before a block's first word and after its last.
+pub offset-ends : (offset 3 0 ≡ 0) × (offset 3 2 ≡ 1) × (offset 3 1 ≡ 2)
+offset-ends = (refl, refl, refl)

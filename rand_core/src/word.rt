@@ -1,0 +1,106 @@
+// Copyright 2026 The rand_core-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The words that a generator may make: `u32` and `u64`.
+
+ghost { from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian };
+
+/// A type of word, with its bytes in little-endian order.
+///
+/// The Rust crate seals this trait and hides its methods. Here it is open, and an impl proves `sized`.
+pub trait Word: Copy {
+    /// How many bytes a word has.
+    ghost BYTES: { ℕ };
+
+    /// The bytes of a word, lowest first.
+    ghost le: { Self → List ℕ };
+
+    /// The word that some bytes stand for.
+    ghost of_le: { List ℕ → Self };
+
+    /// A word has from 1 to 8 bytes, and `le` gives that many.
+    ghost sized: { (0 < BYTES) × (BYTES ≤ 8) × ((word : Self) → length (le word) ≡ BYTES) };
+
+    /// How many bytes a word has.
+    fn bytes() -> usize
+        ensures { result ≡ BYTES };
+
+    /// The word 0.
+    fn zero() -> Self;
+
+    /// Writes the word's bytes.
+    fn write_le(self, bytes: &mut [u8])
+        requires { length bytes.old ≡ BYTES }
+        ensures { bytes.new ≡ le self };
+
+    /// Reads a word from its bytes.
+    fn read_le(bytes: &[u8]) -> Self
+        requires { length bytes.now ≡ BYTES }
+        ensures { result ≡ of_le bytes.now };
+}
+
+impl Word for u32 {
+    ghost BYTES = { 4 };
+
+    ghost le = { little_endian 4 };
+
+    ghost of_le = { of_little_endian };
+
+    ghost sized = { specs.sized_4 };
+
+    #[inline(always)]
+    fn bytes() -> usize {
+        4
+    }
+
+    #[inline(always)]
+    fn zero() -> u32 {
+        0
+    }
+
+    #[inline(always)]
+    fn write_le(self, bytes: &mut [u8]) {
+        bytes.copy_from_slice(&self.to_le_bytes());
+    }
+
+    #[inline(always)]
+    fn read_le(bytes: &[u8]) -> u32 {
+        match bytes.as_array::<4>() {
+            Some(array) => u32::from_le_bytes(*array),
+            None => unreachable!(),
+        }
+    }
+}
+
+impl Word for u64 {
+    ghost BYTES = { 8 };
+
+    ghost le = { little_endian 8 };
+
+    ghost of_le = { of_little_endian };
+
+    ghost sized = { specs.sized_8 };
+
+    #[inline(always)]
+    fn bytes() -> usize {
+        8
+    }
+
+    #[inline(always)]
+    fn zero() -> u64 {
+        0
+    }
+
+    #[inline(always)]
+    fn write_le(self, bytes: &mut [u8]) {
+        bytes.copy_from_slice(&self.to_le_bytes());
+    }
+
+    #[inline(always)]
+    fn read_le(bytes: &[u8]) -> u64 {
+        match bytes.as_array::<8>() {
+            Some(array) => u64::from_le_bytes(*array),
+            None => unreachable!(),
+        }
+    }
+}

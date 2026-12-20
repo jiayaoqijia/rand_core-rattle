@@ -1,0 +1,99 @@
+// Copyright 2026 The rand_core-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Generators that are made from a seed.
+
+use crate::utils::put;
+use crate::{Rng, TryRng};
+
+const MUL: u64 = 0x5851_F42D_4C95_7F2D;
+const INC: u64 = 0xA176_54E4_6FBE_17F3;
+
+/// One step of the PCG32 generator that `seed_from_u64` runs: the new state, and the four bytes of its output.
+fn pcg32(state: &mut u64) -> [u8; 4]
+    ensures { (state.new ≡ specs.pcg_next state.old) × (result ≡ specs.le 4 (specs.pcg_output state.new)) }
+{
+    // The state moves first, to get away from an input with few bits set.
+    *state = state.wrapping_mul(MUL).wrapping_add(INC);
+    let state = *state;
+    let xorshifted = ((((state >> 18) ^ state) >> 27) % 0x1_0000_0000) as u32;
+    let rot = (state >> 59) as u32;
+    xorshifted.rotate_right(rot).to_le_bytes()
+}
+
+/// A generator that can be made from a seed of `N` bytes.
+///
+/// In the Rust crate the seed is an associated type that is "mutably dereferenceable as `u8` arrays", and
+/// `[u8; N]` is recommended. Here it is always `[u8; N]`, and `N` is the trait's parameter.
+pub trait SeedableRng<const N: usize> {
+    /// `seeded seed made`: `from_seed` may make `made` from `seed`. An impl whose state is all open to contracts
+    /// gives an equation; one that keeps a buffer may say only what the buffer has left.
+    ghost seeded: { List ℕ → Self → Type 0 };
+
+    /// Makes a generator from a seed.
+    fn from_seed(seed: [u8; N]) -> Self
+        ensures { seeded seed result };
+
+    /// Makes a generator from a `u64`: the seed is the first `N` bytes that PCG32 gives from `state`.
+    final fn seed_from_u64(state: u64) -> Self
+        ensures { Self-SeedableRng.seeded (specs.seed N state) result }
+    {
+        let mut state = state;
+        let mut seed = [0u8; N];
+        let mut at = 0;
+        'fill: while N - at >= 4 {
+            let word = pcg32(&mut state);
+            put(&mut seed, at, &word);
+            at += 4;
+        }
+        if at < N {
+            let word = pcg32(&mut state);
+            put(&mut seed, at, &word[..N - at]);
+        }
+        Self::from_seed(seed)
+    }
+
+    /// Makes a generator from `N` bytes of another one.
+    final fn from_rng<R: Rng>(rng: &mut R) -> Self
+        ensures { specs.SeededBy N R-TryRng.gives_bytes Self-SeedableRng.seeded rng.old result rng.new }
+    {
+        let mut seed = [0u8; N];
+        rng.fill_bytes(&mut seed);
+        Self::from_seed(seed)
+    }
+
+    /// Makes a generator from `N` bytes of another one that may fail.
+    final fn try_from_rng<R: TryRng>(rng: &mut R) -> Result<Self, R::Error>
+        ensures value {
+            (made : Self) → result ≡ Ok made
+            → specs.SeededBy N R-TryRng.gives_bytes Self-SeedableRng.seeded rng.old made rng.new
+        }
+        ensures error { (error : R-Error) → result ≡ Err error → R-TryRng.fails rng.old }
+    {
+        let mut seed = [0u8; N];
+        rng.try_fill_bytes(&mut seed)?;
+        Ok(Self::from_seed(seed))
+    }
+
+    /// Makes a new generator from `N` bytes of this one.
+    final fn fork(&mut self) -> Self
+    where
+        Self: Rng,
+        ensures { specs.SeededBy N Self-TryRng.gives_bytes Self-SeedableRng.seeded self.old result self.new }
+    {
+        Self::from_rng(self)
+    }
+
+    /// The same, for a generator that may fail.
+    final fn try_fork(&mut self) -> Result<Self, Self::Error>
+    where
+        Self: TryRng,
+        ensures value {
+            (made : Self) → result ≡ Ok made
+            → specs.SeededBy N Self-TryRng.gives_bytes Self-SeedableRng.seeded self.old made self.new
+        }
+        ensures error { (error : Self-Error) → result ≡ Err error → Self-TryRng.fails self.old }
+    {
+        Self::try_from_rng(self)
+    }
+}

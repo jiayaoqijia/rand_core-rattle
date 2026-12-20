@@ -1,0 +1,130 @@
+-- Copyright 2026 The rand_core-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the helpers and the block buffer of `rand_core` give, from what a generator gives.
+--
+-- Nothing here says how good a generator is. A generator is a parameter: a relation `gives before value after`
+-- for the three methods of `TryRng`, a function `gen : C → List W × C` for a block generator.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_xor, cond, drop, eqb, length, take, ℕ, ⊤, ◌%◌, ◌*◌,
+    ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use little_endian, rotate_right
+from std.Logic use Lift, ◌⊎◌
+from std.Path use refl
+
+pub mod Lemmas
+
+-- ---- Words and bytes
+
+-- The `count` bytes of a number, lowest first.
+abbrev pub le : (count n : ℕ) → List ℕ
+le = little_endian
+
+-- The bytes of some words, one word after the other.
+abbrev pub bytes : {W : Type 0} → (W → List ℕ) → List W → List ℕ
+bytes _ [] = []
+bytes of (word ∷ rest) = of word ++ bytes of rest
+
+-- How many words of `size` bytes it takes to fill `len` bytes: the last one may be used in part.
+abbrev pub words_for : (size len : ℕ) → ℕ
+words_for size len = (len + (size - 1)) / size
+
+-- `count` words from bytes, each from the next `size` bytes.
+abbrev pub words : {W : Type 0} → (List ℕ → W) → (size count : ℕ) → List ℕ → List W
+words _ _ zero _ = []
+words of size (suc count) all = of (take size all) ∷ words of size count (drop size all)
+
+pub sized_4 : (0 < 4) × (4 ≤ 8) × ((word : ℕ) → length (little_endian 4 word) ≡ 4)
+sized_4 = (omega, omega, λ _. refl)
+
+pub sized_8 : (0 < 8) × (8 ≤ 8) × ((word : ℕ) → length (little_endian 8 word) ≡ 8)
+sized_8 = (omega, omega, λ _. refl)
+
+-- ---- The seed that `seed_from_u64` makes
+
+-- PCG32, as in the Rust crate: the state is multiplied and increased modulo 2^64, and the output is taken from
+-- the new state.
+abbrev pub pcg_mul : ℕ
+pcg_mul = 6364136223846793005
+
+abbrev pub pcg_inc : ℕ
+pcg_inc = 11634580027462260723
+
+abbrev pub pcg_next : ℕ → ℕ
+pcg_next state = (state * pcg_mul + pcg_inc) % 2 ^ 64
+
+-- The output for a state: its high bits, folded to 32 bits and rotated right by the top 5 bits.
+abbrev pub pcg_output : ℕ → ℕ
+pcg_output state = rotate_right 32 (bit_xor (state / 2 ^ 18) state / 2 ^ 27 % 2 ^ 32) (state / 2 ^ 59)
+
+-- The bytes of `count` outputs after `state`.
+abbrev pub pcg_bytes : (count state : ℕ) → List ℕ
+pcg_bytes zero _ = []
+pcg_bytes (suc count) state = le 4 (pcg_output (pcg_next state)) ++ pcg_bytes count (pcg_next state)
+
+-- The seed of `len` bytes for a `u64`: the last output is cut if `len` is no multiple of 4.
+abbrev pub seed : (len state : ℕ) → List ℕ
+seed len state = take len (pcg_bytes (words_for 4 len) state)
+
+-- A generator made from `len` bytes that another one gives.
+abbrev pub SeededBy : {R S : Type 0}
+    → (len : ℕ) → (R → List ℕ → R → Type 0) → (List ℕ → S → Type 0) → R → S → R → Type 0
+SeededBy {R} len gives seeded before made after =
+    (seed : List ℕ) × (length seed ≡ len) × gives before seed after × seeded seed made
+
+-- ---- A `u64` from two `u32`
+
+-- Two words in a row, the first one low.
+abbrev pub TwoWords : {R : Type 0} → (R → ℕ → R → Type 0) → R → ℕ → R → Type 0
+TwoWords {R} gives before value after =
+    (low high : ℕ) × (between : R) × gives before low between × gives between high after
+    × (value ≡ low + 2 ^ 32 * high)
+
+-- An error at the first word, or at the second.
+abbrev pub FailsInTwo : {R : Type 0} → (R → ℕ → R → Type 0) → (R → Type 0) → R → Type 0
+FailsInTwo {R} gives fails before =
+    fails before ⊎ ((low : ℕ) × (between : R) × gives before low between × fails between)
+
+-- ---- Words from a closure
+
+-- `Drawn post f words after`: calls of the closure `f` returned `words` in turn, and left it as `after`.
+mod _ {ℓ} {F W E : Type 0} where
+  abbrev pub Drawn : (F → ⊤ → Result W E → F → Type ℓ) → F → List W → F → Type ℓ
+  Drawn _ f [] after = Lift {0, ℓ} (after ≡ f)
+  Drawn post f (word ∷ rest) after = (between : F) × post f tt (Ok word) between × Drawn post between rest after
+
+-- ---- The block buffer
+
+-- What is left of a block of which `index` words are used.
+abbrev pub left : {W : Type 0} → (index : ℕ) → List W → List W
+left index results = drop index results
+
+-- The words to take from: what is left, or a new block if nothing is.
+abbrev pub refill : {W C : Type 0} → (C → List W × C) → List W → C → List W × C
+refill gen [] core = gen core
+refill _ (word ∷ left) core = (word ∷ left, core)
+
+-- `draw gen count left core`: the next `count` words, where `left` is what remains of the last block and `core`
+-- makes the next blocks with `gen`. With them, what is left afterwards and the core afterwards.
+--
+-- Each word is the first of what is left, and a new block is made only when a word is asked for and none is left.
+-- So the words are those of `left` and then of the blocks, in order and with none skipped, and no block is made
+-- before one of its words is needed. A block with no words would give none for that turn; `BlockRng` has no such
+-- block.
+abbrev pub draw : {W C : Type 0} → (C → List W × C) → (count : ℕ) → List W → C → List W × List W × C
+draw _ zero left core = ([], left, core)
+draw gen (suc count) left core =
+    let now = refill gen left core in
+    let more = draw gen count (drop 1 now.0) now.1 in
+    (take 1 now.0 ++ more.0, more.1, more.2)
+
+-- After `reset_and_skip n`: nothing is left for 0, and else a new block without its first `n` words.
+abbrev pub skip : {W C : Type 0} → (C → List W × C) → (n : ℕ) → C → List W × C
+skip _ zero core = ([], core)
+skip gen (suc n) core = (drop (suc n) (gen core).0, (gen core).1)
+
+-- How many words of a block of `n` are used when `left` are left: 0 if none is, as before the first block.
+abbrev pub offset : (n left : ℕ) → ℕ
+offset n left = cond (eqb left 0) 0 (n - left)

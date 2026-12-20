@@ -1,0 +1,172 @@
+-- Copyright 2026 The rand_core-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Laws for callers: what follows from the definitions in `Lib.antt`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Err, List, None, Ok, Option, Result, Some, [], drop, length, refl, take, ℕ, ⊤, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌,
+    ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.rand_core.specs use
+    Drawn, bytes, draw, le, pcg_bytes, pcg_next, pcg_output, refill, seed, words, words_for
+from native.List use drop-drop, drop-length, drop_of_length-le, length-append, take-length, take_of_length-le
+from native.Nat use add-div_left, div-eq_of_lt, mul-add-div, mul-suc
+from std.List use append-nil, append_assoc
+from std.Logic use Lift
+from std.Path use ap, ap₂, subst, sym, ◌∙◌
+
+-- ---- Words and bytes
+
+pub bytes-append : {W : Type 0} (of : W → List ℕ) (front back : List W)
+    → bytes of (front ++ back) ≡ bytes of front ++ bytes of back
+bytes-append _ [] _ = refl
+bytes-append of (word ∷ front) back =
+    ap (λ it. of word ++ it) (bytes-append of front back)
+    ∙ sym (append_assoc (of word) (bytes of front) (bytes of back))
+
+pub bytes-one : {W : Type 0} (of : W → List ℕ) (word : W) → bytes of [ word ] ≡ of word
+bytes-one of word = append-nil (of word)
+
+-- Words of `size` bytes each have `size` bytes for every word.
+pub length-bytes : {W : Type 0} (of : W → List ℕ) (size : ℕ)
+    → ((word : W) → length (of word) ≡ size)
+    → (all : List W)
+    → length (bytes of all) ≡ size * length all
+length-bytes _ _ _ [] = omega
+length-bytes of size sized (word ∷ rest) =
+    length-append (of word) (bytes of rest)
+    ∙ omega (sized word, length-bytes of size sized rest, mul-suc size (length rest))
+
+-- Whole words fill their bytes exactly.
+pub words_for-exact : (size count : ℕ) → 0 < size → words_for size (size * count) ≡ count
+words_for-exact size count some =
+    let small : size - 1 < size = omega some in
+    mul-add-div some count (size - 1) ∙ ap (λ it. count + it) (div-eq_of_lt small) ∙ omega
+
+-- A tail of fewer bytes than a word takes one more word.
+pub words_for-more : (size count more : ℕ) → 0 < more → more < size → words_for size (size * count + more) ≡ suc count
+words_for-more size count more some short =
+    let some_size : 0 < size = omega (some, short) in
+    let small : more - 1 < size = omega short in
+    let moved : size * count + more + (size - 1) ≡ size * count + (size + (more - 1)) = omega (some, short) in
+    ap (λ it. it / size) moved
+    ∙ mul-add-div some_size count (size + (more - 1))
+    ∙ ap (λ it. count + it) (add-div_left (more - 1) some_size ∙ ap (λ it. it + 1) (div-eq_of_lt small))
+    ∙ omega
+
+-- One more word comes from the next bytes.
+pub words-next : {W : Type 0} (of : List ℕ → W) (size count : ℕ) (all : List ℕ)
+    → words of size (suc count) all ≡ words of size count all ++ [ of (take size (drop (size * count) all)) ]
+words-next of size zero all =
+    let none : size * 0 ≡ 0 = omega in
+    ap (λ k. [ of (take size (drop k all)) ]) (sym none)
+words-next of size (suc count) all =
+    let further : size + size * count ≡ size * suc count = omega (mul-suc size count) in
+    ap (λ it. of (take size all) ∷ it)
+      (words-next of size count (drop size all)
+        ∙ ap (λ it. words of size count (drop size all) ++ [ of (take size it) ])
+            (drop-drop (size * count) size all ∙ ap (λ k. drop k all) further))
+
+pub length-words : {W : Type 0} (of : List ℕ → W) (size count : ℕ) (all : List ℕ)
+    → length (words of size count all) ≡ count
+length-words _ _ zero _ = refl
+length-words of size (suc count) all = ap suc (length-words of size count (drop size all))
+
+-- ---- The seed
+
+-- The state of PCG32 after `count` steps.
+abbrev pub pcg_after : (count state : ℕ) → ℕ
+pcg_after zero state = state
+pcg_after (suc count) state = pcg_after count (pcg_next state)
+
+pub pcg_after-next : (count state : ℕ) → pcg_after (suc count) state ≡ pcg_next (pcg_after count state)
+pcg_after-next zero _ = refl
+pcg_after-next (suc count) state = pcg_after-next count (pcg_next state)
+
+-- One more output adds its four bytes at the end.
+pub pcg_bytes-next : (count state : ℕ)
+    → pcg_bytes (suc count) state ≡ pcg_bytes count state ++ le 4 (pcg_output (pcg_after (suc count) state))
+pcg_bytes-next zero state = append-nil (le 4 (pcg_output (pcg_next state)))
+pcg_bytes-next (suc count) state =
+    let first = le 4 (pcg_output (pcg_next state)) in
+    ap (λ it. first ++ it) (pcg_bytes-next count (pcg_next state))
+    ∙ sym (append_assoc first (pcg_bytes count (pcg_next state))
+        (le 4 (pcg_output (pcg_after (suc count) (pcg_next state)))))
+
+pub length-pcg_bytes : (count state : ℕ) → length (pcg_bytes count state) ≡ 4 * count
+length-pcg_bytes zero _ = refl
+length-pcg_bytes (suc count) state =
+    length-append (le 4 (pcg_output (pcg_next state))) (pcg_bytes count (pcg_next state))
+    ∙ omega (length-pcg_bytes count (pcg_next state))
+
+-- ---- The block buffer
+
+-- The words can be taken in two goes: a stream may be cut anywhere.
+pub draw-split : {W C : Type 0} (gen : C → List W × C) (first second : ℕ) (left : List W) (core : C)
+    → draw gen (first + second) left core
+      ≡ (let one = draw gen first left core in
+         let two = draw gen second one.1 one.2 in
+         (one.0 ++ two.0, two.1, two.2))
+draw-split gen zero second left core =
+    let same : 0 + second ≡ second = omega in
+    ap (λ k. draw gen k left core) same
+draw-split gen (suc first) second left core =
+    let same : suc first + second ≡ suc (first + second) = omega in
+    let now = refill gen left core in
+    let one = draw gen first (drop 1 now.0) now.1 in
+    let two = draw gen second one.1 one.2 in
+    ap (λ k. draw gen k left core) same
+    ∙ ap (λ more. (take 1 now.0 ++ more.0, more.1, more.2)) (draw-split gen first second (drop 1 now.0) now.1)
+    ∙ ap (λ it. (it, two.1, two.2)) (sym (append_assoc (take 1 now.0) one.0 two.0))
+
+-- A word that is left is taken, and no block is made.
+pub draw-one : {W C : Type 0} (gen : C → List W × C) (left rest : List W) (word : W) (core : C)
+    → left ≡ word ∷ rest
+    → draw gen 1 left core ≡ ([ word ], rest, core)
+draw-one gen left rest word core is = ap (λ it. draw gen 1 it core) is
+
+-- With nothing left, a block is made, and its first word is taken.
+pub draw-fresh : {W C : Type 0} (gen : C → List W × C) (rest : List W) (word : W) (core : C)
+    → (gen core).0 ≡ word ∷ rest
+    → draw gen 1 [] core ≡ ([ word ], rest, (gen core).1)
+draw-fresh gen rest word core is = ap (λ it. (take 1 it ++ [], drop 1 it, (gen core).1)) is
+
+-- While enough words are left, they are taken and no block is made.
+pub draw-within : {W C : Type 0} (gen : C → List W × C) (count : ℕ) (left : List W) (core : C)
+    → count ≤ length left
+    → draw gen count left core ≡ (take count left, drop count left, core)
+draw-within _ zero _ _ _ = refl
+draw-within _ (suc count) [] _ fits = absurd (omega fits)
+draw-within {W} {C} gen (suc count) (word ∷ left) core fits =
+    ap (λ (it : List W × List W × C). (word ∷ it.0, it.1, it.2)) (draw-within gen count left core (omega fits))
+
+-- All that is left.
+pub draw-all : {W C : Type 0} (gen : C → List W × C) (left : List W) (core : C)
+    → draw gen (length left) left core ≡ (left, [], core)
+draw-all gen left core =
+    draw-within gen (length left) left core omega
+    ∙ ap₂ (λ a b. (a, b, core)) (take-length left) (drop-length left)
+
+-- A whole new block, when nothing is left.
+pub draw-block : {W C : Type 0} (gen : C → List W × C) (core : C) (word : W) (rest : List W)
+    → (gen core).0 ≡ word ∷ rest
+    → draw gen (suc (length rest)) [] core ≡ (word ∷ rest, [], (gen core).1)
+draw-block {W} {C} gen core word rest is =
+    ap (λ (it : List W).
+          let more = draw gen (length rest) (drop 1 it) (gen core).1 in
+          (take 1 it ++ more.0, more.1, more.2))
+      is
+    ∙ ap (λ (it : List W × List W × C). (word ∷ it.0, it.1, it.2)) (draw-all gen rest (gen core).1)
+
+-- ---- Words from a closure
+
+mod _ {ℓ} {F W E : Type 0} (post : F → ⊤ → Result W E → F → Type ℓ) where
+  -- One more call adds its word at the end.
+  pub Drawn-next : (f between after : F) (words : List W) (word : W)
+      → Drawn post f words between
+      → post between tt (Ok word) after
+      → Drawn post f (words ++ [ word ]) after
+  Drawn-next f between after [] word start gave =
+      (after, subst (λ it. post it tt (Ok word) after) start.lower gave, record { lower = refl })
+  Drawn-next f between after (first ∷ words) word (next, gave_first, later) gave =
+      (next, gave_first, Drawn-next next between after words word later gave)

@@ -1,0 +1,114 @@
+// Copyright 2026 The rand_core-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// The generators that bench/src/times.rs times, for this library. bench/rust/src/gens.rs has the same ones for the
+// Rust crate: they differ in the ghost members, and in how a seed's length is given.
+
+use rand_core::block::{BlockRng, Generator};
+use rand_core::{utils, Infallible, SeedableRng, TryRng};
+
+/// Blocks of sixteen numbers that count up, so that the time is that of the buffer.
+pub struct Count16 {
+    at: u32,
+}
+
+impl Generator for Count16 {
+    type Output = [u32; 16];
+
+    ghost block = {
+        λ core.
+            ([ core.at,
+               (core.at + 1) % 2 ^ 32,
+               (core.at + 2) % 2 ^ 32,
+               (core.at + 3) % 2 ^ 32,
+               (core.at + 4) % 2 ^ 32,
+               (core.at + 5) % 2 ^ 32,
+               (core.at + 6) % 2 ^ 32,
+               (core.at + 7) % 2 ^ 32,
+               (core.at + 8) % 2 ^ 32,
+               (core.at + 9) % 2 ^ 32,
+               (core.at + 10) % 2 ^ 32,
+               (core.at + 11) % 2 ^ 32,
+               (core.at + 12) % 2 ^ 32,
+               (core.at + 13) % 2 ^ 32,
+               (core.at + 14) % 2 ^ 32,
+               (core.at + 15) % 2 ^ 32 ],
+              record { at = (core.at + 16) % 2 ^ 32 })
+    };
+
+    #[inline]
+    fn generate(&mut self, output: &mut [u32; 16]) {
+        let a = self.at;
+        *output = [
+            a,
+            a.wrapping_add(1),
+            a.wrapping_add(2),
+            a.wrapping_add(3),
+            a.wrapping_add(4),
+            a.wrapping_add(5),
+            a.wrapping_add(6),
+            a.wrapping_add(7),
+            a.wrapping_add(8),
+            a.wrapping_add(9),
+            a.wrapping_add(10),
+            a.wrapping_add(11),
+            a.wrapping_add(12),
+            a.wrapping_add(13),
+            a.wrapping_add(14),
+            a.wrapping_add(15),
+        ];
+        self.at = a.wrapping_add(16);
+    }
+}
+
+pub fn buffer(at: u32) -> BlockRng<Count16> {
+    BlockRng::new(Count16 { at })
+}
+
+/// A generator of words: one multiplication and one addition for each.
+pub struct Steps {
+    pub state: u64,
+}
+
+impl TryRng for Steps {
+    type Error = Infallible;
+
+    ghost gives_u32 = { λ _ _ _. ⊤ };
+
+    ghost gives_u64 = { λ _ _ _. ⊤ };
+
+    ghost gives_bytes = { λ _ _ _. ⊤ };
+
+    ghost fails = { λ _. ⊥ };
+
+    #[inline]
+    fn try_next_u32(&mut self) -> Result<u32, Infallible> {
+        self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        Ok((self.state >> 32) as u32)
+    }
+
+    #[inline]
+    fn try_next_u64(&mut self) -> Result<u64, Infallible> {
+        self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        Ok(self.state)
+    }
+
+    #[inline]
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Infallible> {
+        match utils::fill_bytes_via_next_word(dst, || self.try_next_u64()) {
+            Ok(()) => Ok(()),
+        }
+    }
+}
+
+/// A "generator" that is its seed of 32 bytes.
+pub struct Seed32(pub [u8; 32]);
+
+impl SeedableRng<32> for Seed32 {
+    ghost seeded = { λ seed made. made.field-0 ≡ seed };
+
+    #[inline]
+    fn from_seed(seed: [u8; 32]) -> Seed32 {
+        Seed32(seed)
+    }
+}

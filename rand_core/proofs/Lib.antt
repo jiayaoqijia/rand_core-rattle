@@ -1,0 +1,439 @@
+-- Copyright 2026 The rand_core-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Blocks
+pub mod Examples
+pub mod Lists
+pub mod Seeds
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from Rattle.rand_core.crate.needs use
+    block-impl-BlockRng-G-2-next_u64_from_u32-returns-goal, block-impl-BlockRng-G-fill_bytes-returns-goal,
+    block-impl-BlockRng-G-fill_bytes-words-preserved-goal, block-impl-BlockRng-G-next_word-returns-goal,
+    seedable_rng-SeedableRng-seed_from_u64-fill-preserved-goal,
+    seedable_rng-SeedableRng-seed_from_u64-returns-goal, utils-read_words-read-preserved-goal,
+    utils-read_words-returns-goal, block-impl-BlockRng-G-reconstruct-returns-goal,
+    utils-fill_bytes_via_next_word-returns-goal, utils-fill_bytes_via_next_word-words-preserved-goal,
+    utils-next_u64_via_u32-returns-goal, utils-next_word_via_fill-returns-goal, utils-put-returns-goal
+from Rattle.rand_core.crate.proofs.Blocks use
+    bytes-step, bytes-tail, bytes-whole, draw-more, halves, joined, read-step, tail-part, two-words, u64-drawn,
+    word-fresh, word-left
+from Rattle.rand_core.specs use Drawn, bytes, draw, seed, words, words_for
+from Rattle.rand_core.specs.Lemmas use Drawn-next
+from Rattle.rand_core.crate.proofs.Seeds use seed-step, seed-tail, seed-whole
+from Rattle.rand_core.crate.proofs.Lists use kept-back, put-all, put-at, take-put
+from native.List use
+    length-append, length-replicate, length-take_of_le, take_left, take_of_length-le, elements, get_elem?,
+    get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+from std.Path use ap, ap₂, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto)
+
+
+-- ---- Seeds
+
+pub seedable_rng-SeedableRng-seed_from_u64-fill-preserved {𝓁}
+    : seedable_rng-SeedableRng-seed_from_u64-fill-preserved-goal {𝓁}
+seedable_rng-SeedableRng-seed_from_u64-fill-preserved generics known =
+    let kept = known.fill.invariant in
+    let step =
+      seed-step generics.N known.fill.at known.at.result kept.0 known.fill.state known.borrow-pcg32.new
+        known.args.state known.fill.seed known.pcg32-word.result known.borrow-put.new kept.1 known.fill-test.is
+        known.ranges-fill.seed-length kept.3 kept.4 known.pcg32-word.ensures.value.0
+        known.pcg32-word.ensures.value.1 known.pcg32-word.range-length known.put.ensures.value known.at.is in
+    (suc kept.0, step.0, step.1, step.2, step.3)
+
+pub seedable_rng-SeedableRng-seed_from_u64-returns {𝓁} : seedable_rng-SeedableRng-seed_from_u64-returns-goal {𝓁}
+seedable_rng-SeedableRng-seed_from_u64-returns generics known =
+    let kept = known.fill.invariant in
+    let n = generics.N in
+    let made : known.if-at.seed ≡ seed n known.args.state =
+      elim known.if-at.branch [
+        inl way ↦
+          way.seed-is
+          ∙ seed-tail n known.fill.at kept.0 known.fill.state way.borrow-pcg32-then-at.new known.args.state
+              known.fill.seed way.pcg32-word-then-at.result way.index.result.now way.borrow-put-then-at.new kept.1
+              way.if-at.is known.fill-test.is known.ranges-fill.seed-length kept.3 kept.4
+              way.pcg32-word-then-at.ensures.value.0 way.pcg32-word-then-at.ensures.value.1
+              way.pcg32-word-then-at.range-length way.index.ensures.value way.put-then-at.ensures.value
+      | inr way ↦
+          let all : known.fill.at ≡ n = omega (kept.2, way.if-at.is) in
+          way.seed-is
+          ∙ seed-whole n kept.0 known.args.state known.fill.seed (sym all ∙ kept.1) known.ranges-fill.seed-length
+              (ap (λ j. take j known.fill.seed) (sym all) ∙ kept.4)
+      ] in
+    subst (λ it. generics.Self-SeedableRng.seeded it known.from_seed.result) made known.from_seed.ensures.value
+
+-- ---- Helpers
+
+pub utils-put-returns {𝓁} : utils-put-returns-goal {𝓁}
+utils-put-returns known =
+    put-at known.args.dst.old known.index.result.new known.args.src.now known.args.dst.new known.args.at
+      known.len.result (known.end-dst ∙ known.index.ensures.value.1) known.copy_from_slice.ensures.value
+      known.len.ensures.value
+
+pub utils-next_u64_via_u32-returns {𝓁} : utils-next_u64_via_u32-returns-goal {𝓁}
+utils-next_u64_via_u32-returns generics known = λ value same.
+    let low = known.in_ok-try_next_u32.field-0 in
+    let high = known.in_ok-try_next_u32-2.field-0 in
+    let made : bit_or (known.y.result * 2 ^ 32 % 2 ^ 64) known.x.result ≡ value = cc same in
+    (low, high, known.borrow-try_next_u32.new,
+      known.try_next_u32.ensures.value low known.in_ok-try_next_u32.is,
+      known.try_next_u32-2.ensures.value high known.in_ok-try_next_u32-2.is,
+      sym made
+      ∙ ap₂ (λ y x. bit_or (y * 2 ^ 32 % 2 ^ 64) x) known.y.is known.x.is
+      ∙ joined low high known.ranges-value-field-0.value known.ranges-value-field-0-2.value)
+
+pub utils-next_word_via_fill-returns {𝓁} : utils-next_word_via_fill-returns-goal {𝓁}
+utils-next_word_via_fill-returns generics known = λ word same.
+    let size = known.bytes-size.result in
+    let blank : List ℕ = replicate 8 0 in
+    let filled = known.borrow.new in
+    let small : size ≤ 8 = omega (known.bytes-size.ensures.value, generics.W-Word.sized.1) in
+    let long : length filled ≡ size =
+      known.borrow.length ∙ ap length known.index.ensures.value.0
+      ∙ length-take_of_le size blank (omega (small, length-replicate {A = ℕ} 8 0)) in
+    let read : known.read_le.result ≡ word = cc same in
+    let picked : known.index-2.result.now ≡ filled =
+      known.index-2.ensures.value
+      ∙ ap (take size) (known.index.ensures.value.1 ∙ ap (λ it. it ++ drop size blank) known.end-value)
+      ∙ ap (λ k. take k (filled ++ drop size blank)) (sym long)
+      ∙ take_left filled (drop size blank) in
+    (filled, long ∙ known.bytes-size.ensures.value, known.try_fill_bytes.ensures.value known.in_ok-try_fill_bytes.is,
+      sym read ∙ known.read_le.ensures.value ∙ ap generics.W-Word.of_le picked)
+
+pub utils-read_words-read-preserved {𝓁} : utils-read_words-read-preserved-goal {𝓁}
+utils-read_words-read-preserved generics known =
+    let size = generics.W-Word.BYTES in
+    let sized : known.bytes-size.result ≡ size = known.bytes-size.ensures.value in
+    let kept = known.read.invariant in
+    let at = known.read.at in
+    let src = known.args.src.now in
+    read-step generics.W-Word.of_le size generics.N known.read.i known.i.result at known.at.result src known.read.dst
+      known.read_le-dst.result known.read-test.is known.ranges-read.dst-length kept.1 kept.2
+      (known.read_le-dst.ensures.value
+        ∙ ap generics.W-Word.of_le known.index.ensures.value
+        ∙ ap (λ k. generics.W-Word.of_le (drop at (take (at + k) src))) sized)
+      known.i.is (known.at.is ∙ ap (λ k. at + k) sized)
+
+pub utils-read_words-returns {𝓁} : utils-read_words-returns-goal {𝓁}
+utils-read_words-returns generics known =
+    let kept = known.read.invariant in
+    let all : known.read.i ≡ generics.N = omega (kept.0, known.read-test.is) in
+    sym (take_of_length-le known.read.dst {i = known.read.i} (omega (all, known.ranges-read.dst-length)))
+    ∙ kept.2
+    ∙ ap (λ k. words generics.W-Word.of_le generics.W-Word.BYTES k known.args.src.now) all
+
+pub utils-fill_bytes_via_next_word-words-preserved {𝓁} : utils-fill_bytes_via_next_word-words-preserved-goal {𝓁}
+utils-fill_bytes_via_next_word-words-preserved generics known =
+    let post = generics.F-FnMut.post in
+    let of = generics.W-Word.le in
+    let size = generics.W-Word.BYTES in
+    let sized : known.bytes-size.result ≡ size = known.bytes-size.ensures.value in
+    let kept = known.words.invariant in
+    let drawn = kept.0 in
+    let before = known.words in
+    let at = before.at in
+    let word = known.in_ok-word.field-0 in
+    let gave : post before.next_word tt (Ok word) known.borrow-next_word.new =
+      subst (λ it. post before.next_word tt it known.borrow-next_word.new) known.in_ok-word.is
+        known.next_word-word.ensures.value in
+    let long : length (of word) ≡ size = generics.W-Word.sized.2 word in
+    let one_more : suc (length drawn) ≡ length (drawn ++ [ word ]) = omega (length-append drawn [ word ]) in
+    let step =
+      bytes-step of size (length drawn) at known.at.result drawn word before.dst known.borrow-index.new kept.1
+        kept.4 long (omega (known.words-test.is, known.len.ensures.value, sized))
+        (put-at before.dst known.index.result.new (of word) known.borrow-index.new at known.bytes-size.result
+          known.index.ensures.value.1 (known.end-value ∙ known.write_le.ensures.value) (sized ∙ sym long))
+        (known.at.is ∙ ap (λ k. at + k) sized) in
+    (drawn ++ [ word ], step.0 ∙ ap (λ k. size * k) one_more,
+      omega (known.at.is, known.words-test.is, known.len.ensures.value, known.words.dst-keeps_length),
+      Drawn-next post known.args.next_word before.next_word known.borrow-next_word.new drawn word kept.3 gave,
+      step.1)
+
+pub utils-fill_bytes_via_next_word-returns {𝓁} : utils-fill_bytes_via_next_word-returns-goal {𝓁}
+utils-fill_bytes_via_next_word-returns generics known = λ _.
+    let post = generics.F-FnMut.post in
+    let of = generics.W-Word.le in
+    let size = generics.W-Word.BYTES in
+    let sized : known.bytes-size.result ≡ size = known.bytes-size.ensures.value in
+    let kept = known.words.invariant in
+    let drawn = kept.0 in
+    let before = known.words in
+    let at = before.at in
+    let len = length known.args.dst.old in
+    let full : length before.dst ≡ len = known.words.dst-keeps_length in
+    elim known.if-at-len.branch [
+      inl way ↦
+        let word = way.in_ok-word-2.field-0 in
+        let after = way.borrow-next_word-then-at-len.new in
+        let gave : post before.next_word tt (Ok word) after =
+          subst (λ it. post before.next_word tt it after) way.in_ok-word-2.is
+            way.next_word-word-then-at-len.ensures.value in
+        let long : length (of word) ≡ size = generics.W-Word.sized.2 word in
+        let blank : List ℕ = replicate 8 0 in
+        let short : len - at < size = omega (known.words-test.is, known.len.ensures.value, sized, full) in
+        let cut : way.len-then-at-len.result - at ≡ len - at = omega (way.len-then-at-len.ensures.value, full) in
+        let part =
+          tail-part known.bytes-size.result (way.len-then-at-len.result - at) blank
+            way.index-then-at-len.result.new way.borrow-index-then-at-len.new way.index-then-at-len-2.result.now
+            (of word) way.index-then-at-len.ensures.value.1 (way.end-value ∙ way.write_le-then-at-len.ensures.value)
+            (long ∙ sym sized) (omega (cut, short, sized)) way.index-then-at-len-2.ensures.value
+          ∙ ap (λ k. take k (of word)) cut in
+        let tail =
+          bytes-tail of size (length drawn) len at drawn word before.dst way.index-then-at-len-2.result.now
+            way.borrow-put.new kept.1 (omega (way.if-at-len.is, known.len-2.ensures.value, full)) short full kept.4
+            long part way.put.ensures.value in
+        let one_more : suc (length drawn) ≡ length (drawn ++ [ word ]) = omega (length-append drawn [ word ]) in
+        (drawn ++ [ word ], after,
+          Drawn-next post known.args.next_word before.next_word after drawn word kept.3 gave,
+          sym one_more ∙ sym tail.0, known.end-dst ∙ way.dst-is ∙ tail.1)
+    | inr way ↦
+        let whole =
+          bytes-whole of size (length drawn) len at drawn before.dst kept.1 generics.W-Word.sized.0 full
+            (omega (way.if-at-len.is, known.len-2.ensures.value, full)) kept.2 kept.4 in
+        (drawn, before.next_word, kept.3, sym whole.0, known.end-dst ∙ way.dst-is ∙ whole.1)
+    ]
+
+-- ---- The block buffer
+
+pub block-impl-BlockRng-G-next_word-returns {𝓁} : block-impl-BlockRng-G-next_word-returns-goal {𝓁}
+block-impl-BlockRng-G-next_word-returns generics known =
+    let old = known.args.self.old in
+    let new = known.args.self.new in
+    let word = known.element-self-results.value in
+    let results' : new.results ≡ known.if-index.self-results = ap (λ it. it.results) known.end-self in
+    let index' : new.index ≡ known.if-index.index + 1 = ap (λ it. it.index) known.end-self in
+    let core' : new.core ≡ known.if-index.self-core = ap (λ it. it.core) known.end-self in
+    elim known.if-index.branch [
+      inl way ↦
+        word-fresh generics.G-Generator.block old.results way.borrow-generate.new new.results old.index new.index
+          old.core new.core word (omega (way.if-index.is, known.ranges.self-results-length))
+          way.generate.ensures.value.0
+          (ap₂ (λ all k. get_elem? all k) (sym way.self-results-is) (sym way.index-is) ∙ known.element-self-results.is)
+          (results' ∙ way.self-results-is) (omega (index', way.index-is))
+          (core' ∙ way.self-core-is ∙ way.generate.ensures.value.1)
+    | inr way ↦
+        word-left generics.G-Generator.block old.results new.results old.index new.index old.core new.core word
+          (ap₂ (λ all k. get_elem? all k) (sym way.self-results-is) (sym way.index-is) ∙ known.element-self-results.is)
+          (results' ∙ way.self-results-is) (omega (index', way.index-is)) (core' ∙ way.self-core-is)
+    ]
+
+pub block-impl-BlockRng-G-reconstruct-returns {𝓁} : block-impl-BlockRng-G-reconstruct-returns-goal {𝓁}
+block-impl-BlockRng-G-reconstruct-returns generics known =
+    elim known.if-len.branch [
+      inl way ↦
+        rw way.value-is
+          (omega (way.if-len.is, known.len.ensures.value),
+            kept-back (replicate generics.N way.zero.result) way.borrow-index.new known.args.remaining_results.now
+              way.index.result (omega (way.index.is, length-replicate generics.N way.zero.result))
+              (way.index-2.ensures.value.1
+                ∙ ap (λ it. take way.index.result (replicate generics.N way.zero.result) ++ it)
+                    way.copy_from_slice.ensures.value),
+            refl)
+    | inr way ↦ rw way.value-is (omega (way.if-len.is, known.len.ensures.value))
+    ]
+
+pub block-impl-BlockRng-G-2-next_u64_from_u32-returns {𝓁} : block-impl-BlockRng-G-2-next_u64_from_u32-returns-goal {𝓁}
+block-impl-BlockRng-G-2-next_u64_from_u32-returns generics known =
+    let gen = generics.G-Generator.block in
+    let old = known.args.self.old in
+    let new = known.args.self.new in
+    let lo = known.if-index.lo in
+    let hi = known.if-index.hi in
+    let results' : new.results ≡ known.if-index.self-results = ap (λ it. it.results) known.end-self in
+    let index' : new.index ≡ known.if-index.self-index = ap (λ it. it.index) known.end-self in
+    let core' : new.core ≡ known.if-index.self-core = ap (λ it. it.core) known.end-self in
+    let full : length old.results ≡ generics.N = known.ranges.self-results-length in
+    let two : draw gen 2 (drop old.index old.results) old.core ≡ ([ lo, hi ], drop new.index new.results, new.core) =
+      elim known.if-index.branch [
+        inl way ↦
+          two-words gen (drop old.index old.results) (drop (old.index + 1) old.results)
+            (drop new.index new.results) old.core old.core new.core lo hi
+            (word-left gen old.results old.results old.index (old.index + 1) old.core old.core lo
+              (way.element-self-results.is ∙ ap (λ it. Some it) (sym way.lo-is)) refl refl refl)
+            (word-left gen old.results new.results (old.index + 1) new.index old.core new.core hi
+              (way.element-self-results-2.is ∙ ap (λ it. Some it) (sym way.hi-is))
+              (results' ∙ way.self-results-is) (omega (index', way.self-index-is)) (core' ∙ way.self-core-is))
+      | inr way ↦
+          elim way.if-index-else-index.branch [
+            inl inner ↦
+              let out = inner.borrow-generate.new in
+              let mid = inner.borrow-generate-then-index.new in
+              two-words gen (drop old.index old.results) (drop 1 out) (drop new.index new.results) old.core mid
+                new.core lo hi
+                (word-fresh gen old.results out out old.index 1 old.core mid lo
+                  (omega (inner.if-index-else-index.is, full)) inner.generate.ensures.value.0
+                  (inner.element-self-results.is ∙ ap (λ it. Some it) (sym (way.lo-is ∙ inner.lo-is))) refl refl
+                  inner.generate.ensures.value.1)
+                (word-left gen out new.results 1 new.index mid new.core hi
+                  (inner.element-self-results-2.is ∙ ap (λ it. Some it) (sym (way.hi-is ∙ inner.hi-is)))
+                  (results' ∙ way.self-results-is ∙ inner.self-results-is)
+                  (omega (index', way.self-index-is, inner.self-index-is))
+                  (core' ∙ way.self-core-is ∙ inner.self-core-is))
+          | inr inner ↦
+              let out = inner.borrow-generate-else-index.new in
+              let last : old.index ≡ generics.N - 1 = omega (way.if-index.is, inner.if-index-else-index.is) in
+              two-words gen (drop old.index old.results) (drop generics.N old.results) (drop new.index new.results)
+                old.core old.core new.core lo hi
+                (word-left gen old.results old.results old.index generics.N old.core old.core lo
+                  (ap (λ k. get_elem? old.results k) last
+                    ∙ inner.element-self-results.is
+                    ∙ ap (λ it. Some it) (sym (way.lo-is ∙ inner.lo-is)))
+                  refl (omega (last, inner.if-index-else-index.is)) refl)
+                (word-fresh gen old.results out new.results generics.N new.index old.core new.core hi
+                  (omega full) inner.generate-else-index.ensures.value.0
+                  (inner.element-self-results-2.is ∙ ap (λ it. Some it) (sym (way.hi-is ∙ inner.hi-is)))
+                  (results' ∙ way.self-results-is ∙ inner.self-results-is)
+                  (omega (index', way.self-index-is, inner.self-index-is))
+                  (core' ∙ way.self-core-is ∙ inner.self-core-is ∙ inner.generate-else-index.ensures.value.1))
+          ]
+      ] in
+    u64-drawn gen (drop old.index old.results) (drop new.index new.results) old.core new.core lo hi two
+      known.ranges-if-index.lo known.ranges-if-index.hi
+
+pub block-impl-BlockRng-G-fill_bytes-words-preserved {𝓁} : block-impl-BlockRng-G-fill_bytes-words-preserved-goal {𝓁}
+block-impl-BlockRng-G-fill_bytes-words-preserved generics known =
+    let gen = generics.G-Generator.block in
+    let of = generics.W-Word.le in
+    let size = generics.W-Word.BYTES in
+    let sized : known.bytes-size.result ≡ size = known.bytes-size.ensures.value in
+    let start = known.args.self.old in
+    let kept = known.words.invariant in
+    let count = kept.0 in
+    let before = known.words in
+    let now = known.if-index in
+    let word = known.element-self-results.value in
+    let at = before.at in
+    let has : get_elem? now.self-results now.index ≡ Some word = known.element-self-results.is in
+    let one : draw gen 1 (drop before.index before.self-results) before.self-core
+        ≡ ([ word ], drop known.index-2.result now.self-results, now.self-core) =
+      elim known.if-index.branch [
+        inl way ↦
+          word-fresh gen before.self-results way.borrow-generate.new now.self-results before.index
+            known.index-2.result before.self-core now.self-core word
+            (omega (way.if-index.is, known.ranges-words.self-results-length)) way.generate.ensures.value.0
+            (ap₂ (λ all k. get_elem? all k) (sym way.self-results-is) (sym way.index-is) ∙ has)
+            way.self-results-is (omega (known.index-2.is, way.index-is))
+            (way.self-core-is ∙ way.generate.ensures.value.1)
+      | inr way ↦
+          word-left gen before.self-results now.self-results before.index known.index-2.result before.self-core
+            now.self-core word
+            (ap₂ (λ all k. get_elem? all k) (sym way.self-results-is) (sym way.index-is) ∙ has)
+            way.self-results-is (omega (known.index-2.is, way.index-is)) way.self-core-is
+      ] in
+    let more =
+      draw-more gen count (drop start.index start.results) (drop before.index before.self-results)
+        (drop known.index-2.result now.self-results) start.core before.self-core now.self-core word kept.4 kept.5
+        one in
+    let long : length (of word) ≡ size = generics.W-Word.sized.2 word in
+    let step =
+      bytes-step of size count at known.at.result (draw gen count (drop start.index start.results) start.core).0
+        word before.dest known.borrow-index.new kept.1 kept.3 long
+        (omega (known.words-test.is, known.len.ensures.value, sized))
+        (put-at before.dest known.index.result.new (of word) known.borrow-index.new at known.bytes-size.result
+          known.index.ensures.value.1 (known.end-value ∙ known.write_le.ensures.value) (sized ∙ sym long))
+        (known.at.is ∙ ap (λ k. at + k) sized) in
+    (suc count, step.0,
+      omega (known.at.is, known.words-test.is, known.len.ensures.value, known.words.dest-keeps_length),
+      step.1 ∙ ap (λ (it : List generics.W.Value × List generics.W.Value × generics.G.Value). bytes of it.0) (sym more),
+      ap (λ (it : List generics.W.Value × List generics.W.Value × generics.G.Value). it.1) (sym more),
+      ap (λ (it : List generics.W.Value × List generics.W.Value × generics.G.Value). it.2) (sym more))
+
+pub block-impl-BlockRng-G-fill_bytes-returns {𝓁} : block-impl-BlockRng-G-fill_bytes-returns-goal {𝓁}
+block-impl-BlockRng-G-fill_bytes-returns generics known =
+    let gen = generics.G-Generator.block in
+    let of = generics.W-Word.le in
+    let size = generics.W-Word.BYTES in
+    let sized : known.bytes-size.result ≡ size = known.bytes-size.ensures.value in
+    let start = known.args.self.old in
+    let new = known.args.self.new in
+    let kept = known.words.invariant in
+    let count = kept.0 in
+    let before = known.words in
+    let at = before.at in
+    let len = length known.args.dest.old in
+    let full : length before.dest ≡ len = known.words.dest-keeps_length in
+    let left = drop start.index start.results in
+    let done = (draw gen count left start.core).0 in
+    let results' : new.results ≡ known.if-at-len.self-results = ap (λ it. it.results) known.end-self in
+    let index' : new.index ≡ known.if-at-len.index = ap (λ it. it.index) known.end-self in
+    let core' : new.core ≡ known.if-at-len.self-core = ap (λ it. it.core) known.end-self in
+    elim known.if-at-len.branch [
+      inl way ↦
+        let now = way.if-index-then-at-len in
+        let word = way.element-self-results.value in
+        let has : get_elem? now.self-results now.index ≡ Some word = way.element-self-results.is in
+        let one : draw gen 1 (drop before.index before.self-results) before.self-core
+            ≡ ([ word ], drop new.index new.results, new.core) =
+          elim way.if-index-then-at-len.branch [
+            inl inner ↦
+              word-fresh gen before.self-results inner.borrow-generate-then-index-2.new new.results before.index
+                new.index before.self-core new.core word
+                (omega (inner.if-index-then-at-len.is, known.ranges-words.self-results-length))
+                inner.generate-then-index.ensures.value.0
+                (ap₂ (λ all k. get_elem? all k) (sym inner.self-results-is) (sym inner.index-is) ∙ has)
+                (results' ∙ way.self-results-is ∙ inner.self-results-is)
+                (omega (index', way.index-is, way.index.is, inner.index-is))
+                (core' ∙ way.self-core-is ∙ inner.self-core-is ∙ inner.generate-then-index.ensures.value.1)
+          | inr inner ↦
+              word-left gen before.self-results new.results before.index new.index before.self-core new.core word
+                (ap₂ (λ all k. get_elem? all k) (sym inner.self-results-is) (sym inner.index-is) ∙ has)
+                (results' ∙ way.self-results-is ∙ inner.self-results-is)
+                (omega (index', way.index-is, way.index.is, inner.index-is))
+                (core' ∙ way.self-core-is ∙ inner.self-core-is)
+          ] in
+        let more =
+          draw-more gen count left (drop before.index before.self-results) (drop new.index new.results) start.core
+            before.self-core new.core word kept.4 kept.5 one in
+        let long : length (of word) ≡ size = generics.W-Word.sized.2 word in
+        let blank : List ℕ = replicate 8 0 in
+        let short : len - at < size = omega (known.words-test.is, known.len.ensures.value, sized, full) in
+        let cut : way.len-then-at-len.result - at ≡ len - at = omega (way.len-then-at-len.ensures.value, full) in
+        let part =
+          tail-part known.bytes-size.result (way.len-then-at-len.result - at) blank
+            way.index-then-at-len.result.new way.borrow-index-then-at-len.new way.index-then-at-len-2.result.now
+            (of word) way.index-then-at-len.ensures.value.1 (way.end-value ∙ way.write_le-then-at-len.ensures.value)
+            (long ∙ sym sized) (omega (cut, short, sized)) way.index-then-at-len-2.ensures.value
+          ∙ ap (λ k. take k (of word)) cut in
+        let tail =
+          bytes-tail of size count len at done word before.dest way.index-then-at-len-2.result.now
+            way.borrow-put.new kept.1 (omega (way.if-at-len.is, known.len-2.ensures.value, full)) short full kept.3
+            long part way.put.ensures.value in
+        subst
+          (λ n.
+            let drawn = draw gen n left start.core in
+            (known.args.dest.new ≡ take len (bytes of drawn.0)) × (drop new.index new.results ≡ drawn.1)
+            × (new.core ≡ drawn.2))
+          (sym tail.0)
+          (known.end-dest ∙ way.dest-is ∙ tail.1
+            ∙ ap (λ (it : List generics.W.Value × List generics.W.Value × generics.G.Value). take len (bytes of it.0))
+                (sym more),
+            ap (λ (it : List generics.W.Value × List generics.W.Value × generics.G.Value). it.1) (sym more),
+            ap (λ (it : List generics.W.Value × List generics.W.Value × generics.G.Value). it.2) (sym more))
+    | inr way ↦
+        let whole =
+          bytes-whole of size count len at done before.dest kept.1 generics.W-Word.sized.0 full
+            (omega (way.if-at-len.is, known.len-2.ensures.value, full)) kept.2 kept.3 in
+        subst
+          (λ n.
+            let drawn = draw gen n left start.core in
+            (known.args.dest.new ≡ take len (bytes of drawn.0)) × (drop new.index new.results ≡ drawn.1)
+            × (new.core ≡ drawn.2))
+          (sym whole.0)
+          (known.end-dest ∙ way.dest-is ∙ whole.1,
+            ap₂ (λ k all. drop k all) (index' ∙ way.index-is) (results' ∙ way.self-results-is) ∙ kept.4,
+            core' ∙ way.self-core-is ∙ kept.5)
+    ]

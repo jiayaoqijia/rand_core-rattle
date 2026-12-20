@@ -1,0 +1,126 @@
+// Copyright 2026 The rand_core-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A generator that counts, behind `BlockRng`, and what the library's contracts say about its output.
+
+#![targets("x86_64-linux")]
+
+use rand_core::block::{BlockRng, Generator};
+use rand_core::{Infallible, Rng, SeedableRng, TryRng};
+use std::marker::Model;
+
+/// A block generator with nothing random about it: each block is the next four numbers.
+#[derive(Drop)]
+pub struct Counter {
+    next: u32,
+}
+
+/// To a contract it is the number that comes next.
+impl Model for Counter {
+    ghost Value = { ℕ };
+    ghost Counter = { λ next. next };
+}
+
+impl Generator for Counter {
+    type Output = [u32; 4];
+
+    ghost block = { specs.count };
+
+    #[total]
+    fn generate(&mut self, output: &mut [u32; 4]) {
+        let n = self.next;
+        *output = [n, n.wrapping_add(1), n.wrapping_add(2), n.wrapping_add(3)];
+        self.next = n.wrapping_add(4);
+    }
+}
+
+/// Takes three words and then a `u64` from a new buffer over a counter that starts at `start`.
+///
+/// A block has four words, so the `u64` is made across two blocks: its low half is the last word of the first
+/// block, and its high half is the first word of the second. The proof has this from the library's contracts.
+#[total]
+pub fn across(start: u32) -> (u32, u32, u32, u64)
+    requires { start + 4 < 2 ^ 32 }
+    ensures { result ≡ (start, start + 1, start + 2, start + 3 + 2 ^ 32 * (start + 4)) }
+{
+    let mut rng = BlockRng::new(Counter { next: start });
+    let a = rng.next_word();
+    let b = rng.next_word();
+    let c = rng.next_word();
+    let d = rng.next_u64_from_u32();
+    (a, b, c, d)
+}
+
+/// The counter as a generator: a `BlockRng` in a type of its own, as the Rust crate advises.
+#[derive(Drop)]
+pub struct CountRng(BlockRng<Counter>);
+
+impl TryRng for CountRng {
+    type Error = Infallible;
+
+    ghost gives_u32 = {
+        λ it value after.
+            specs.draw specs.count 1 (specs.left it.field-0.index it.field-0.results) it.field-0.core
+            ≡ ([ value ], specs.left after.field-0.index after.field-0.results, after.field-0.core)
+    };
+
+    ghost gives_u64 = {
+        λ it value after.
+            specs.draw specs.count 2 (specs.left it.field-0.index it.field-0.results) it.field-0.core
+            ≡ ([ value % 2 ^ 32, value / 2 ^ 32 ], specs.left after.field-0.index after.field-0.results,
+              after.field-0.core)
+    };
+
+    ghost gives_bytes = {
+        λ it bytes after.
+            let drawn =
+              specs.draw specs.count (specs.words_for 4 (length bytes))
+                (specs.left it.field-0.index it.field-0.results) it.field-0.core in
+            (bytes ≡ take (length bytes) (specs.bytes (specs.le 4) drawn.0))
+            × (specs.left after.field-0.index after.field-0.results ≡ drawn.1) × (after.field-0.core ≡ drawn.2)
+    };
+
+    ghost fails = { λ _. ⊥ };
+
+    #[total]
+    fn try_next_u32(&mut self) -> Result<u32, Infallible> {
+        Ok(self.0.next_word())
+    }
+
+    #[total]
+    fn try_next_u64(&mut self) -> Result<u64, Infallible> {
+        Ok(self.0.next_u64_from_u32())
+    }
+
+    #[total]
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Infallible> {
+        self.0.fill_bytes(dst);
+        Ok(())
+    }
+}
+
+/// A seed is the four bytes of the number at which the counting starts, low byte first.
+impl SeedableRng<4> for CountRng {
+    ghost seeded = {
+        λ seed made.
+            (specs.left made.field-0.index made.field-0.results ≡ []) × (made.field-0.core ≡ specs.number seed)
+    };
+
+    #[total]
+    fn from_seed(seed: [u8; 4]) -> CountRng {
+        CountRng(BlockRng::new(Counter { next: u32::from_le_bytes(seed) }))
+    }
+}
+
+#[unconfined]
+fn main() {
+    let (a, b, c, d) = across(7);
+    println!("{a} {b} {c} {d}");
+
+    let mut rng = CountRng::seed_from_u64(1);
+    let first = rng.next_u32();
+    let mut bytes = [0u8; 6];
+    rng.fill_bytes(&mut bytes);
+    let third = rng.next_u32();
+    println!("{first} {bytes:?} {}", third.wrapping_sub(first));
+}

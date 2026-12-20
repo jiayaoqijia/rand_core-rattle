@@ -1,0 +1,68 @@
+// Copyright 2026 The rand_core-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A generator that panics where the one inside it fails.
+
+use crate::{Infallible, TryCryptoRng, TryRng};
+
+/// Wraps a `TryRng` as a generator that never returns an error: it panics instead.
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq, Hash, Drop)]
+pub struct UnwrapErr<R: TryRng>(pub R);
+
+impl<R: TryRng> TryRng for UnwrapErr<R>
+where
+    R::Error: Drop,
+{
+    type Error = Infallible;
+
+    ghost gives_u32 = { λ it value after. R-TryRng.gives_u32 it.field-0 value after.field-0 };
+
+    ghost gives_u64 = { λ it value after. R-TryRng.gives_u64 it.field-0 value after.field-0 };
+
+    ghost gives_bytes = { λ it bytes after. R-TryRng.gives_bytes it.field-0 bytes after.field-0 };
+
+    ghost fails = { λ _. ⊥ };
+
+    #[inline]
+    fn try_next_u32(&mut self) -> Result<u32, Infallible>
+        panics_only_if { R-TryRng.fails self.old.field-0 ⊎ bounds-panic }
+    {
+        match self.0.try_next_u32() {
+            Ok(value) => Ok(value),
+            Err(_) => panic!("rand_core::UnwrapErr: failed to unwrap"),
+        }
+    }
+
+    #[inline]
+    fn try_next_u64(&mut self) -> Result<u64, Infallible>
+        panics_only_if { R-TryRng.fails self.old.field-0 ⊎ bounds-panic }
+    {
+        match self.0.try_next_u64() {
+            Ok(value) => Ok(value),
+            Err(_) => panic!("rand_core::UnwrapErr: failed to unwrap"),
+        }
+    }
+
+    #[inline]
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Infallible>
+        panics_only_if { R-TryRng.fails self.old.field-0 ⊎ bounds-panic }
+    {
+        match self.0.try_fill_bytes(dst) {
+            Ok(()) => Ok(()),
+            Err(_) => panic!("rand_core::UnwrapErr: failed to unwrap"),
+        }
+    }
+}
+
+impl<R: TryCryptoRng> TryCryptoRng for UnwrapErr<R> where R::Error: Drop {}
+
+impl<'r, R: TryRng> UnwrapErr<&'r mut R> {
+    /// Borrows the generator again, for a shorter time.
+    #[inline(always)]
+    pub fn re<'b>(&'b mut self) -> UnwrapErr<&'b mut R>
+    where
+        'r: 'b,
+    {
+        UnwrapErr(self.0)
+    }
+}

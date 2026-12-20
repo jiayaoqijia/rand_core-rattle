@@ -1,0 +1,12 @@
+{
+  "name": "rand_core-rattle",
+  "version": "0.1.0",
+  "description": "Use rand_core-rattle, the traits of random number generators for Rattle with a proved block buffer and helpers: which words and bytes come out of a given stream.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/rand_core-rattle",
+  "repository": "https://github.com/jiayaoqijia/rand_core-rattle"
+}

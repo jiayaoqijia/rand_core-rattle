@@ -1,0 +1,238 @@
+// Copyright 2026 The rand_core-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Generators that make a block of words at a time, and `BlockRng`, which hands the words out.
+//!
+//! `BlockRng` keeps the last block and how far it has been used. Its methods take the words in the order in which
+//! they were made, and call `generate` only when a word is needed and none is left. No whole word is skipped.
+//! `fill_bytes` drops the rest of a word that it used in part. As in the Rust crate, `BlockRng` itself is no
+//! `TryRng`: wrap it in a type of your own.
+
+use crate::utils::{Word, put};
+use std::fmt;
+
+/// A generator of blocks of words.
+pub trait Generator {
+    /// A block: `[u32; N]` or `[u64; N]`, for `BlockRng`.
+    type Output;
+
+    /// The block that a state gives, and the state after it.
+    ghost block: { Self → Self-Output × Self };
+
+    /// Makes a new block in `output`.
+    fn generate(&mut self, output: &mut Self::Output)
+        ensures { (output.new ≡ (block self.old).0) × (self.new ≡ (block self.old).1) };
+
+    /// Called with the buffer when a `BlockRng` is dropped. It does nothing unless an impl says otherwise.
+    #[inline]
+    fn drop(&mut self, output: &mut Self::Output) {
+        let _ = output;
+    }
+}
+
+/// A block generator with its buffer.
+///
+/// To a contract its state is the generator `core` and the words that are left of the last block,
+/// `specs.left index results`.
+#[derive(Clone)]
+pub struct BlockRng<G: Generator> {
+    results: G::Output,
+    index: usize,
+    /// The generator of the blocks.
+    pub core: G,
+}
+
+/// It shows the generator and not the words of the buffer, which may be secret.
+impl<G: Generator + fmt::Debug> fmt::Debug for BlockRng<G> {
+    fn fmt(&self, fmt: &mut fmt::Formatter) -> fmt::Result {
+        fmt.debug_struct("BlockRng").field("core", &self.core).finish_non_exhaustive()
+    }
+}
+
+impl<G: Generator + Drop> Drop for BlockRng<G>
+where
+    G::Output: Drop,
+{
+    fn drop(&mut self) {
+        self.core.drop(&mut self.results);
+    }
+}
+
+impl<W: Word, const N: usize, G: Generator<Output = [W; N]>> BlockRng<G> {
+    /// A buffer with no word left, so that the first use makes a block. It panics if a block has no words.
+    #[inline]
+    pub fn new(core: G) -> BlockRng<G>
+        ensures { (specs.left result.index result.results ≡ []) × (result.core ≡ core) }
+        panics_only_if { (N ≡ 0) ⊎ bounds-panic }
+    {
+        if N == 0 {
+            panic!("a block has no words");
+        }
+        BlockRng { results: [W::zero(); N], index: N, core }
+    }
+
+    /// A buffer with the words `remaining_results` left. It gives `None` unless those are fewer than a block.
+    pub fn reconstruct(core: G, remaining_results: &[W]) -> Option<Self>
+    where
+        G: Drop,
+        ensures {
+            elim result [
+              None ↦ N ≤ length remaining_results.now
+            | Some rng ↦
+              (length remaining_results.now < N) × (specs.left rng.index rng.results ≡ remaining_results.now)
+              × (rng.core ≡ core)
+            ]
+        }
+    {
+        if remaining_results.len() < N {
+            let index = N - remaining_results.len();
+            let mut results = [W::zero(); N];
+            results[index..].copy_from_slice(remaining_results);
+            Some(BlockRng { results, index, core })
+        } else {
+            None
+        }
+    }
+
+    /// Drops the words that are left. With `n > 0` it also makes a new block and skips its first `n` words.
+    ///
+    /// It panics if `n` isn't 0 and a block has no more than `n` words.
+    #[inline]
+    pub fn reset_and_skip(&mut self, n: usize)
+        ensures {
+            (specs.left self.new.index self.new.results, self.new.core) ≡ specs.skip G-Generator.block n self.old.core
+        }
+        panics_only_if { ((0 < n) × (N ≤ n)) ⊎ bounds-panic }
+    {
+        if n == 0 {
+            self.index = N;
+            return;
+        }
+        if n >= N {
+            panic!("the block has no more words than are skipped");
+        }
+        self.core.generate(&mut self.results);
+        self.index = n;
+    }
+
+    /// How many words of the last block are used: 0 if none is left.
+    #[inline]
+    pub fn word_offset(&self) -> usize
+        ensures { result ≡ specs.offset N (length (specs.left self.now.index self.now.results)) }
+    {
+        let index = self.index;
+        if index >= N { 0 } else { index }
+    }
+
+    /// The words that are left of the last block. They stay.
+    #[inline]
+    pub fn remaining_results(&self) -> &[W]
+        ensures { result.now ≡ specs.left self.now.index self.now.results }
+    {
+        let index = self.index;
+        if index >= N { &self.results[N..] } else { &self.results[index..] }
+    }
+
+    /// The next word. It panics if a block has no words, which `new` and `reconstruct` rule out.
+    #[inline]
+    pub fn next_word(&mut self) -> W
+        ensures {
+            specs.draw G-Generator.block 1 (specs.left self.old.index self.old.results) self.old.core
+            ≡ ([ result ], specs.left self.new.index self.new.results, self.new.core)
+        }
+        panics_only_if { (N ≡ 0) ⊎ bounds-panic }
+    {
+        if N == 0 {
+            panic!("a block has no words");
+        }
+        let mut index = self.index;
+        if index >= N {
+            self.core.generate(&mut self.results);
+            index = 0;
+        }
+        let value = self.results[index];
+        self.index = index + 1;
+        value
+    }
+
+    /// Fills `dest` with the bytes of the next words, each word lowest byte first.
+    ///
+    /// It takes one word for every `W::bytes()` bytes, and one more for a shorter tail, of which it writes the first
+    /// bytes and drops the rest. It panics if a block has no words.
+    #[inline]
+    pub fn fill_bytes(&mut self, dest: &mut [u8])
+        ensures {
+            let drawn =
+              specs.draw G-Generator.block (specs.words_for W-Word.BYTES (length dest.old))
+                (specs.left self.old.index self.old.results) self.old.core in
+            (dest.new ≡ take (length dest.old) (specs.bytes W-Word.le drawn.0))
+            × (specs.left self.new.index self.new.results ≡ drawn.1) × (self.new.core ≡ drawn.2)
+        }
+        panics_only_if { (N ≡ 0) ⊎ bounds-panic }
+    {
+        if N == 0 {
+            panic!("a block has no words");
+        }
+        let size = W::bytes();
+        let mut at = 0;
+        let mut index = self.index;
+        'words: while dest.len() - at >= size {
+            if index >= N {
+                self.core.generate(&mut self.results);
+                index = 0;
+            }
+            self.results[index].write_le(&mut dest[at..at + size]);
+            index += 1;
+            at += size;
+        }
+        if at < dest.len() {
+            if index >= N {
+                self.core.generate(&mut self.results);
+                index = 0;
+            }
+            let mut bytes = [0u8; 8];
+            self.results[index].write_le(&mut bytes[..size]);
+            put(dest, at, &bytes[..dest.len() - at]);
+            index += 1;
+        }
+        self.index = index;
+    }
+}
+
+impl<const N: usize, G: Generator<Output = [u32; N]>> BlockRng<G> {
+    /// A `u64` from the next two words, the first one low.
+    ///
+    /// The two may come from two blocks: with one word left, that word is the low half and the first word of a
+    /// new block is the high half. It panics if a block has fewer than two words.
+    #[inline]
+    pub fn next_u64_from_u32(&mut self) -> u64
+        ensures {
+            specs.draw G-Generator.block 2 (specs.left self.old.index self.old.results) self.old.core
+            ≡ ([ result % 2 ^ 32, result / 2 ^ 32 ], specs.left self.new.index self.new.results, self.new.core)
+        }
+        panics_only_if { (N < 2) ⊎ bounds-panic }
+    {
+        if N < 2 {
+            panic!("a block has fewer than two words");
+        }
+        let index = self.index;
+        let lo;
+        let hi;
+        if index < N - 1 {
+            lo = self.results[index];
+            hi = self.results[index + 1];
+            self.index = index + 2;
+        } else if index >= N {
+            self.core.generate(&mut self.results);
+            lo = self.results[0];
+            hi = self.results[1];
+            self.index = 2;
+        } else {
+            lo = self.results[N - 1];
+            self.core.generate(&mut self.results);
+            hi = self.results[0];
+            self.index = 1;
+        }
+        ((hi as u64) << 32) | (lo as u64)
+    }
+}

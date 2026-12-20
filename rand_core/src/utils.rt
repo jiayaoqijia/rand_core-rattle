@@ -1,0 +1,104 @@
+// Copyright 2026 The rand_core-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Helpers for writing a generator: each of the three methods from another one.
+//!
+//! Words become bytes in little-endian order, and a `u64` is made from two `u32` with the first one low.
+
+use crate::TryRng;
+pub use crate::word::Word;
+use std::marker::Unconditional;
+
+/// Writes `src` into `dst` from the index `at` on.
+#[inline(always)]
+pub(crate) fn put(dst: &mut [u8], at: usize, src: &[u8])
+    requires { at + length src.now ≤ length dst.old }
+    ensures { dst.new ≡ take at dst.old ++ (src.now ++ drop (at + length src.now) dst.old) }
+{
+    dst[at..at + src.len()].copy_from_slice(src);
+}
+
+/// Makes a `u64` from two calls of `try_next_u32`: the first word is the low half.
+#[inline]
+pub fn next_u64_via_u32<R: TryRng>(rng: &mut R) -> Result<u64, R::Error>
+    ensures value { (value : ℕ) → result ≡ Ok value → specs.TwoWords R-TryRng.gives_u32 rng.old value rng.new }
+    ensures error {
+        (error : R-Error) → result ≡ Err error → specs.FailsInTwo R-TryRng.gives_u32 R-TryRng.fails rng.old
+    }
+{
+    let x = rng.try_next_u32()? as u64;
+    let y = rng.try_next_u32()? as u64;
+    Ok((y << 32) | x)
+}
+
+/// Fills `dst` with the bytes of the words that `next_word` returns, each word lowest byte first.
+///
+/// It takes one word for every `W::bytes()` bytes, and one more for a shorter tail, of which it writes the first
+/// bytes and drops the rest. It stops at the first error.
+#[inline]
+pub fn fill_bytes_via_next_word<E, W: Word, F: FnMut() -> Result<W, E> + Unconditional + Drop>(
+    dst: &mut [u8],
+    next_word: F,
+) -> Result<(), E>
+    ensures {
+        result ≡ Ok tt
+        → (words : List W) × (after : F) × specs.Drawn F-FnMut.post next_word words after
+          × (length words ≡ specs.words_for W-Word.BYTES (length dst.old))
+          × (dst.new ≡ take (length dst.old) (specs.bytes W-Word.le words))
+    }
+{
+    let size = W::bytes();
+    let mut next_word = next_word;
+    let mut at = 0;
+    'words: while dst.len() - at >= size {
+        let word = next_word()?;
+        word.write_le(&mut dst[at..at + size]);
+        at += size;
+    }
+    if at < dst.len() {
+        let word = next_word()?;
+        let mut bytes = [0u8; 8];
+        word.write_le(&mut bytes[..size]);
+        put(dst, at, &bytes[..dst.len() - at]);
+    }
+    Ok(())
+}
+
+/// Makes a word from the bytes that `try_fill_bytes` gives, lowest byte first.
+pub fn next_word_via_fill<W: Word, R: TryRng>(rng: &mut R) -> Result<W, R::Error>
+    ensures value {
+        (word : W) → result ≡ Ok word
+        → (bytes : List ℕ) × (length bytes ≡ W-Word.BYTES) × R-TryRng.gives_bytes rng.old bytes rng.new
+          × (word ≡ W-Word.of_le bytes)
+    }
+    ensures error { (error : R-Error) → result ≡ Err error → R-TryRng.fails rng.old }
+{
+    let size = W::bytes();
+    let mut buf = [0u8; 8];
+    rng.try_fill_bytes(&mut buf[..size])?;
+    Ok(W::read_le(&buf[..size]))
+}
+
+/// Reads `N` words from `src`, each from `W::bytes()` bytes with the lowest first.
+///
+/// It panics unless `src` has exactly the bytes of `N` words.
+#[inline(always)]
+pub fn read_words<W: Word, const N: usize>(src: &[u8]) -> [W; N]
+    ensures fits { length src.now ≡ W-Word.BYTES * N }
+    ensures value { result ≡ specs.words W-Word.of_le W-Word.BYTES N src.now }
+    panics_only_if { (length src.now ≢ W-Word.BYTES * N) ⊎ bounds-panic }
+{
+    let size = W::bytes();
+    if src.len() % size != 0 || src.len() / size != N {
+        panic!("the slice doesn't have the bytes of the words");
+    }
+    let mut dst = [W::zero(); N];
+    let mut i = 0;
+    let mut at = 0;
+    'read: while i < N {
+        dst[i] = W::read_le(&src[at..at + size]);
+        at += size;
+        i += 1;
+    }
+    dst
+}

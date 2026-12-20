@@ -1,0 +1,467 @@
+// Copyright 2026 The rand_core-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// The generators of tests/oracle, which have nothing random about them. A block generator has to say in a ghost
+// member which block it makes, and the build proves that it does: so these are written out for each size.
+
+use rand_core::block::Generator;
+use std::cell::Cell;
+use std::rc::Rc;
+use rand_core::{Infallible, SeedableRng, TryRng};
+
+pub const STEP: u64 = 6364136223846793005;
+pub const ADD: u64 = 1442695040888963407;
+
+/// A generator of words and bytes that fails at its call number `left`, counted from 1; never if that is 0.
+#[derive(Clone, Copy)]
+pub struct Steps {
+    pub state: u64,
+    pub left: u64,
+}
+
+pub struct Fault(pub u64);
+
+impl Steps {
+    fn step(&mut self) -> u64 {
+        self.state = self.state.wrapping_mul(STEP).wrapping_add(ADD);
+        self.state
+    }
+
+    fn check(&mut self) -> Result<(), Fault> {
+        if self.left == 1 {
+            return Err(Fault(self.state % 1000));
+        }
+        if self.left > 1 {
+            self.left -= 1;
+        }
+        Ok(())
+    }
+}
+
+// These say nothing of what comes out: the test compares it with the Rust crate.
+impl TryRng for Steps {
+    type Error = Fault;
+
+    ghost gives_u32 = { λ _ _ _. ⊤ };
+
+    ghost gives_u64 = { λ _ _ _. ⊤ };
+
+    ghost gives_bytes = { λ _ _ _. ⊤ };
+
+    ghost fails = { λ _. ⊤ };
+
+    fn try_next_u32(&mut self) -> Result<u32, Fault> {
+        self.check()?;
+        Ok((self.step() >> 32) as u32)
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Fault> {
+        self.check()?;
+        let state = self.step();
+        Ok(state ^ (state >> 31))
+    }
+
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Fault> {
+        self.check()?;
+        let mut i = 0;
+        while i < dst.len() {
+            dst[i] = (self.step() >> 56) as u8;
+            i += 1;
+        }
+        Ok(())
+    }
+}
+
+impl SeedableRng<8> for Steps {
+    ghost seeded = { λ _ _. ⊤ };
+
+    fn from_seed(seed: [u8; 8]) -> Steps {
+        Steps { state: u64::from_le_bytes(seed), left: 0 }
+    }
+}
+
+/// The same generator, which can't fail.
+pub struct Sure(pub Steps);
+
+impl TryRng for Sure {
+    type Error = Infallible;
+
+    ghost gives_u32 = { λ _ _ _. ⊤ };
+
+    ghost gives_u64 = { λ _ _ _. ⊤ };
+
+    ghost gives_bytes = { λ _ _ _. ⊤ };
+
+    ghost fails = { λ _. ⊥ };
+
+    fn try_next_u32(&mut self) -> Result<u32, Infallible> {
+        Ok((self.0.step() >> 32) as u32)
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Infallible> {
+        let state = self.0.step();
+        Ok(state ^ (state >> 31))
+    }
+
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Infallible> {
+        let mut i = 0;
+        while i < dst.len() {
+            dst[i] = (self.0.step() >> 56) as u8;
+            i += 1;
+        }
+        Ok(())
+    }
+}
+
+impl SeedableRng<8> for Sure {
+    ghost seeded = { λ _ _. ⊤ };
+
+    fn from_seed(seed: [u8; 8]) -> Sure {
+        Sure(Steps { state: u64::from_le_bytes(seed), left: 0 })
+    }
+}
+
+/// A "generator" that is its seed.
+pub struct SeedOf<const N: usize>(pub [u8; N]);
+
+impl<const N: usize> SeedableRng<N> for SeedOf<N> {
+    ghost seeded = { λ seed made. made.field-0 ≡ seed };
+
+    fn from_seed(seed: [u8; N]) -> SeedOf<N> {
+        SeedOf(seed)
+    }
+}
+
+/// Blocks of the two words 41 and 42. Its `drop` notes that it was called, with a buffer of two words. It doesn't
+/// look at the words: the Rust crate keeps its index in the first one, and this library doesn't.
+pub struct Noting {
+    pub seen: Rc<Cell<u64>>,
+}
+
+impl Generator for Noting {
+    type Output = [u32; 2];
+
+    ghost block = { λ core. ([ 41, 42 ], core) };
+
+    fn generate(&mut self, output: &mut [u32; 2]) {
+        *output = [41, 42];
+    }
+
+    fn drop(&mut self, output: &mut [u32; 2]) {
+        self.seen.set(100 + output.len() as u64);
+    }
+}
+
+/// A block generator of the test: it starts at a number, and says at which number it is.
+pub trait Row: Generator + Copy {
+    fn start(at: u64) -> Self;
+    fn at(&self) -> u64;
+}
+
+// Blocks of the numbers `(at + i) * K`: one row of numbers, cut into blocks.
+
+/// Blocks of no words, with which a buffer can't be made.
+#[derive(Clone, Copy)]
+pub struct Row32x0 {
+    at: u32,
+}
+
+impl Generator for Row32x0 {
+    type Output = [u32; 0];
+
+    ghost block = { λ core. ([], core) };
+
+    fn generate(&mut self, output: &mut [u32; 0]) {
+        let _ = output;
+    }
+}
+
+impl Row for Row32x0 {
+    fn start(at: u64) -> Row32x0 {
+        Row32x0 { at: at as u32 }
+    }
+
+    fn at(&self) -> u64 {
+        self.at as u64
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Row32x1 {
+    at: u32,
+}
+
+impl Generator for Row32x1 {
+    type Output = [u32; 1];
+
+    ghost block = {
+        λ core.
+            ([ core.at * 2654435761 % 2 ^ 32 ],
+              record { at = (core.at + 1) % 2 ^ 32 })
+    };
+
+    fn generate(&mut self, output: &mut [u32; 1]) {
+        *output = [self.at.wrapping_mul(2654435761)];
+        self.at = self.at.wrapping_add(1);
+    }
+}
+
+impl Row for Row32x1 {
+    fn start(at: u64) -> Row32x1 {
+        Row32x1 { at: at as u32 }
+    }
+
+    fn at(&self) -> u64 {
+        self.at as u64
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Row32x2 {
+    at: u32,
+}
+
+impl Generator for Row32x2 {
+    type Output = [u32; 2];
+
+    ghost block = {
+        λ core.
+            ([ core.at * 2654435761 % 2 ^ 32, (core.at + 1) % 2 ^ 32 * 2654435761 % 2 ^ 32 ],
+              record { at = (core.at + 2) % 2 ^ 32 })
+    };
+
+    fn generate(&mut self, output: &mut [u32; 2]) {
+        *output = [self.at.wrapping_mul(2654435761), self.at.wrapping_add(1).wrapping_mul(2654435761)];
+        self.at = self.at.wrapping_add(2);
+    }
+}
+
+impl Row for Row32x2 {
+    fn start(at: u64) -> Row32x2 {
+        Row32x2 { at: at as u32 }
+    }
+
+    fn at(&self) -> u64 {
+        self.at as u64
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Row32x3 {
+    at: u32,
+}
+
+impl Generator for Row32x3 {
+    type Output = [u32; 3];
+
+    ghost block = {
+        λ core.
+            ([ core.at * 2654435761 % 2 ^ 32,
+               (core.at + 1) % 2 ^ 32 * 2654435761 % 2 ^ 32,
+               (core.at + 2) % 2 ^ 32 * 2654435761 % 2 ^ 32 ],
+              record { at = (core.at + 3) % 2 ^ 32 })
+    };
+
+    fn generate(&mut self, output: &mut [u32; 3]) {
+        *output = [
+            self.at.wrapping_mul(2654435761),
+            self.at.wrapping_add(1).wrapping_mul(2654435761),
+            self.at.wrapping_add(2).wrapping_mul(2654435761),
+        ];
+        self.at = self.at.wrapping_add(3);
+    }
+}
+
+impl Row for Row32x3 {
+    fn start(at: u64) -> Row32x3 {
+        Row32x3 { at: at as u32 }
+    }
+
+    fn at(&self) -> u64 {
+        self.at as u64
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Row32x4 {
+    at: u32,
+}
+
+impl Generator for Row32x4 {
+    type Output = [u32; 4];
+
+    ghost block = {
+        λ core.
+            ([ core.at * 2654435761 % 2 ^ 32,
+               (core.at + 1) % 2 ^ 32 * 2654435761 % 2 ^ 32,
+               (core.at + 2) % 2 ^ 32 * 2654435761 % 2 ^ 32,
+               (core.at + 3) % 2 ^ 32 * 2654435761 % 2 ^ 32 ],
+              record { at = (core.at + 4) % 2 ^ 32 })
+    };
+
+    fn generate(&mut self, output: &mut [u32; 4]) {
+        *output = [
+            self.at.wrapping_mul(2654435761),
+            self.at.wrapping_add(1).wrapping_mul(2654435761),
+            self.at.wrapping_add(2).wrapping_mul(2654435761),
+            self.at.wrapping_add(3).wrapping_mul(2654435761),
+        ];
+        self.at = self.at.wrapping_add(4);
+    }
+}
+
+impl Row for Row32x4 {
+    fn start(at: u64) -> Row32x4 {
+        Row32x4 { at: at as u32 }
+    }
+
+    fn at(&self) -> u64 {
+        self.at as u64
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Row32x8 {
+    at: u32,
+}
+
+impl Generator for Row32x8 {
+    type Output = [u32; 8];
+
+    ghost block = {
+        λ core.
+            ([ core.at * 2654435761 % 2 ^ 32,
+               (core.at + 1) % 2 ^ 32 * 2654435761 % 2 ^ 32,
+               (core.at + 2) % 2 ^ 32 * 2654435761 % 2 ^ 32,
+               (core.at + 3) % 2 ^ 32 * 2654435761 % 2 ^ 32,
+               (core.at + 4) % 2 ^ 32 * 2654435761 % 2 ^ 32,
+               (core.at + 5) % 2 ^ 32 * 2654435761 % 2 ^ 32,
+               (core.at + 6) % 2 ^ 32 * 2654435761 % 2 ^ 32,
+               (core.at + 7) % 2 ^ 32 * 2654435761 % 2 ^ 32 ],
+              record { at = (core.at + 8) % 2 ^ 32 })
+    };
+
+    fn generate(&mut self, output: &mut [u32; 8]) {
+        *output = [
+            self.at.wrapping_mul(2654435761),
+            self.at.wrapping_add(1).wrapping_mul(2654435761),
+            self.at.wrapping_add(2).wrapping_mul(2654435761),
+            self.at.wrapping_add(3).wrapping_mul(2654435761),
+            self.at.wrapping_add(4).wrapping_mul(2654435761),
+            self.at.wrapping_add(5).wrapping_mul(2654435761),
+            self.at.wrapping_add(6).wrapping_mul(2654435761),
+            self.at.wrapping_add(7).wrapping_mul(2654435761),
+        ];
+        self.at = self.at.wrapping_add(8);
+    }
+}
+
+impl Row for Row32x8 {
+    fn start(at: u64) -> Row32x8 {
+        Row32x8 { at: at as u32 }
+    }
+
+    fn at(&self) -> u64 {
+        self.at as u64
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Row64x1 {
+    at: u64,
+}
+
+impl Generator for Row64x1 {
+    type Output = [u64; 1];
+
+    ghost block = {
+        λ core.
+            ([ core.at * 11400714819323198485 % 2 ^ 64 ],
+              record { at = (core.at + 1) % 2 ^ 64 })
+    };
+
+    fn generate(&mut self, output: &mut [u64; 1]) {
+        *output = [self.at.wrapping_mul(0x9E3779B97F4A7C15)];
+        self.at = self.at.wrapping_add(1);
+    }
+}
+
+impl Row for Row64x1 {
+    fn start(at: u64) -> Row64x1 {
+        Row64x1 { at: at as u64 }
+    }
+
+    fn at(&self) -> u64 {
+        self.at as u64
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Row64x2 {
+    at: u64,
+}
+
+impl Generator for Row64x2 {
+    type Output = [u64; 2];
+
+    ghost block = {
+        λ core.
+            ([ core.at * 11400714819323198485 % 2 ^ 64, (core.at + 1) % 2 ^ 64 * 11400714819323198485 % 2 ^ 64 ],
+              record { at = (core.at + 2) % 2 ^ 64 })
+    };
+
+    fn generate(&mut self, output: &mut [u64; 2]) {
+        *output = [self.at.wrapping_mul(0x9E3779B97F4A7C15), self.at.wrapping_add(1).wrapping_mul(0x9E3779B97F4A7C15)];
+        self.at = self.at.wrapping_add(2);
+    }
+}
+
+impl Row for Row64x2 {
+    fn start(at: u64) -> Row64x2 {
+        Row64x2 { at: at as u64 }
+    }
+
+    fn at(&self) -> u64 {
+        self.at as u64
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Row64x5 {
+    at: u64,
+}
+
+impl Generator for Row64x5 {
+    type Output = [u64; 5];
+
+    ghost block = {
+        λ core.
+            ([ core.at * 11400714819323198485 % 2 ^ 64,
+               (core.at + 1) % 2 ^ 64 * 11400714819323198485 % 2 ^ 64,
+               (core.at + 2) % 2 ^ 64 * 11400714819323198485 % 2 ^ 64,
+               (core.at + 3) % 2 ^ 64 * 11400714819323198485 % 2 ^ 64,
+               (core.at + 4) % 2 ^ 64 * 11400714819323198485 % 2 ^ 64 ],
+              record { at = (core.at + 5) % 2 ^ 64 })
+    };
+
+    fn generate(&mut self, output: &mut [u64; 5]) {
+        *output = [
+            self.at.wrapping_mul(0x9E3779B97F4A7C15),
+            self.at.wrapping_add(1).wrapping_mul(0x9E3779B97F4A7C15),
+            self.at.wrapping_add(2).wrapping_mul(0x9E3779B97F4A7C15),
+            self.at.wrapping_add(3).wrapping_mul(0x9E3779B97F4A7C15),
+            self.at.wrapping_add(4).wrapping_mul(0x9E3779B97F4A7C15),
+        ];
+        self.at = self.at.wrapping_add(5);
+    }
+}
+
+impl Row for Row64x5 {
+    fn start(at: u64) -> Row64x5 {
+        Row64x5 { at: at as u64 }
+    }
+
+    fn at(&self) -> u64 {
+        self.at as u64
+    }
+}

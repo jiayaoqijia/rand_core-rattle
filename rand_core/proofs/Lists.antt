@@ -1,0 +1,57 @@
+-- Copyright 2026 The rand_core-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A slice that is written piece by piece from its start.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.List use
+    drop, drop_left, drop_of_length-le, get_elem?, length, length-append, length-take_of_le, take, take-take, take_left,
+    take_of_length-le
+from std.List use List, append-nil, append_assoc, [], ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- What a slice is after `src` was copied to `at..at + len`, from what the index and the copy say.
+pub put-at : {A : Type 0} (old part src new : List A) (at len : ℕ)
+    → new ≡ (take at (take (at + len) old) ++ part) ++ drop (at + len) old
+    → part ≡ src
+    → len ≡ length src
+    → new ≡ take at old ++ (src ++ drop (at + length src) old)
+put-at old part src new at len shape same size =
+    shape
+    ∙ ap (λ it. (it ++ part) ++ drop (at + len) old)
+        (take-take at (at + len) old ∙ ap (λ k. take k old) {y = at} grind)
+    ∙ append_assoc (take at old) part (drop (at + len) old)
+    ∙ ap₂ (λ piece k. take at old ++ (piece ++ drop (at + k) old)) same size
+
+-- After that, the front is the old front and then `src`.
+pub take-put : {A : Type 0} (old src new : List A) (at : ℕ)
+    → new ≡ take at old ++ (src ++ drop (at + length src) old)
+    → at ≤ length old
+    → take (at + length src) new ≡ take at old ++ src
+take-put old src new at shape fits =
+    let front = take at old ++ src in
+    let size : length front ≡ at + length src =
+      length-append (take at old) src ∙ ap (λ k. k + length src) (length-take_of_le at old fits) in
+    ap (take (at + length src)) (shape ∙ sym (append_assoc (take at old) src (drop (at + length src) old)))
+    ∙ ap (λ k. take k (front ++ drop (at + length src) old)) (sym size)
+    ∙ take_left front (drop (at + length src) old)
+
+-- If `src` reaches the end, nothing of the old slice follows.
+pub put-all : {A : Type 0} (old src new : List A) (at : ℕ)
+    → new ≡ take at old ++ (src ++ drop (at + length src) old)
+    → length old ≤ at + length src
+    → new ≡ take at old ++ src
+put-all old src new at shape all =
+    shape
+    ∙ ap (λ it. take at old ++ (src ++ it)) (drop_of_length-le old all)
+    ∙ ap (λ it. take at old ++ it) (append-nil src)
+
+-- What is behind a front that was kept.
+pub kept-back : {A : Type 0} (old new part : List A) (index : ℕ)
+    → index ≤ length old
+    → new ≡ take index old ++ part
+    → drop index new ≡ part
+kept-back old new part index fits shape =
+    ap (drop index) shape
+    ∙ ap (λ k. drop k (take index old ++ part)) (sym (length-take_of_le index old fits))
+    ∙ drop_left (take index old) part
